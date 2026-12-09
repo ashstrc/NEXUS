@@ -1,0 +1,129 @@
+name: nexus
+
+x-backend: &backend
+  image: ${COMPOSE_PROJECT_NAME:-nexus}-api:local
+  pull_policy: never
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  environment: &backend-env
+    NEXUS_POSTGRES_PASSWORD: ${NEXUS_POSTGRES_PASSWORD:?Run python3 scripts/init_env.py}
+    NEXUS_REDIS_PASSWORD: ${NEXUS_REDIS_PASSWORD:?Run python3 scripts/init_env.py}
+    NEXUS_PROBE_TIMEOUT: ${NEXUS_PROBE_TIMEOUT:-1.0}
+
+services:
+  config:
+    <<: *backend
+    command: [python, -m, nexus.config]
+    network_mode: none
+    environment:
+      <<: *backend-env
+      NEXUS_POSTGRES_ADMIN_PASSWORD: ${NEXUS_POSTGRES_ADMIN_PASSWORD:?Run python3 scripts/init_env.py}
+
+  db:
+    image: postgres:17-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
+    command: ["postgres", "-c", "log_min_error_statement=panic"]
+    depends_on:
+      config:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_PASSWORD: ${NEXUS_POSTGRES_ADMIN_PASSWORD:?Run python3 scripts/init_env.py}
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=peer
+      # The container's postgres OS user bootstraps the cluster via its Unix socket.
+      NEXUS_POSTGRES_PASSWORD: ${NEXUS_POSTGRES_PASSWORD:?Run python3 scripts/init_env.py}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./scripts/postgres-init.sh:/docker-entrypoint-initdb.d/10-nexus.sh:ro
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=$$NEXUS_POSTGRES_PASSWORD PGCONNECT_TIMEOUT=2 psql -XwAtq -h 127.0.0.1 -U nexus -d nexus -c 'SELECT 1' | grep -qx 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+
+  redis:
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    user: redis
+    depends_on:
+      config:
+        condition: service_completed_successfully
+    environment:
+      NEXUS_REDIS_PASSWORD: ${NEXUS_REDIS_PASSWORD:?Run python3 scripts/init_env.py}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        umask 077
+        printf 'requirepass %s\nappendonly yes\n' "$$NEXUS_REDIS_PASSWORD" > /tmp/nexus-redis.conf
+        exec redis-server /tmp/nexus-redis.conf
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - redis-data:/data
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$NEXUS_REDIS_PASSWORD redis-cli --raw ping | grep -qx PONG"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+      start_period: 5s
+
+  migrate:
+    <<: *backend
+    command: [timeout, "30s", alembic, upgrade, head]
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [data]
+
+  api:
+    <<: *backend
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    networks: [data, edge]
+    ports:
+      - "127.0.0.1:${NEXUS_API_PORT:-8766}:8766"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8766/healthz', timeout=1).close()"]
+      interval: 2s
+      timeout: 2s
+      retries: 10
+      start_period: 3s
+
+  web:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [edge]
+    ports:
+      - "127.0.0.1:${NEXUS_WEB_PORT:-3001}:8080"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "1", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 2s
+      timeout: 2s
+      retries: 10
+      start_period: 3s
+
+networks:
+  data:
+    internal: true
+  edge:
+
+volumes:
+  postgres-data:
+  redis-data:
