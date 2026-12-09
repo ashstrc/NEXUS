@@ -1,7 +1,7 @@
 [project]
 name = "nexus-control-plane"
-version = "0.1.0"
-description = "NEXUS M0 control plane"
+version = "0.2.0"
+description = "NEXUS M1 control plane"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic>=1.18,<2",
@@ -23,6 +23,7 @@ package = false
 pythonpath = ["backend"]
 testpaths = ["tests"]
 addopts = "--strict-config --strict-markers"
+markers = ["postgres: integration tests on disposable PostgreSQL"]
 asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff]
@@ -35,4 +36,4 @@ select = ["E4", "E7", "E9", "F", "I", "UP", "B", "ASYNC"]
 strict = true
 plugins = ["pydantic.mypy"]
 mypy_path = "backend"
-files = ["backend", "tests", "migrations", "scripts/init_env.py", "scripts/check_compose.py"]
+files = ["backend", "tests", "migrations", "scripts/init_env.py", "scripts/check_compose.py", "scripts/reference_examples.py"]

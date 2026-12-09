@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 tmp="$(mktemp -d)"
-project="nexus-m0-$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
+project="nexus-m1-$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
 compose=(docker compose --project-name "$project" --env-file "$tmp/.env" -f compose.yaml)
 unset NEXUS_POSTGRES_PASSWORD NEXUS_POSTGRES_ADMIN_PASSWORD NEXUS_REDIS_PASSWORD
 export NEXUS_API_PORT="${NEXUS_SMOKE_API_PORT:-8766}"
@@ -79,11 +79,19 @@ fi
 grep -q 'Invalid NEXUS configuration' "$tmp/invalid"
 echo "Default credentials rejected by the preflight container."
 
+# Apply the actual M0 revision first, then start normally against the same volume.
+"${compose[@]}" up --detach --wait --wait-timeout 45 db
+"${compose[@]}" run --rm --no-deps migrate alembic upgrade 0001_baseline
+[[ "$(sql 'SELECT version_num FROM alembic_version')" == 0001_baseline ]]
+sql "CREATE TABLE smoke_marker (value text NOT NULL); INSERT INTO smoke_marker VALUES ('durable');"
 "${compose[@]}" up --detach --wait --wait-timeout 90
+[[ "$(sql 'SELECT version_num FROM alembic_version')" == 0002_workflows ]]
+[[ "$(sql 'SELECT value FROM smoke_marker')" == durable ]]
+echo "M0 baseline upgraded in place with existing data intact."
 ready='{"status":"ready","dependencies":{"postgres":"up","redis":"up"}}'
 alive='{"status":"alive"}'
 expect_http "$api/healthz" 200 "$alive"
-expect_http "$api/version" 200 '{"service":"nexus-control-plane","version":"0.1.0","milestone":"M0"}'
+expect_http "$api/version" 200 '{"service":"nexus-control-plane","version":"0.2.0","milestone":"M1"}'
 expect_http "$api/readyz" 200 "$ready"
 expect_http "$web/api/readyz" 200 "$ready"
 curl --noproxy '*' --max-time 3 -fsS "$web/" -o "$tmp/index.html"
@@ -120,19 +128,25 @@ for service in redis db; do
   expect_http "$api/readyz" 503 "$unavailable"
   expect_http "$api/healthz" 200 "$alive"
   expect_http "$web/api/readyz" 503 "$unavailable"
+  if [[ "$service" == "redis" ]]; then
+    python3 scripts/reference_examples.py --api "$api" --web "$web" --save "$tmp/runs.json"
+  fi
   "${compose[@]}" up --detach --no-deps --wait --wait-timeout 45 "$service"
   expect_http "$api/readyz" 200 "$ready"
   expect_http "$web/api/readyz" 200 "$ready"
 done
 
-[[ "$(sql 'SELECT version_num FROM alembic_version')" == 0001_baseline ]]
-sql "CREATE TABLE smoke_marker (value text NOT NULL); INSERT INTO smoke_marker VALUES ('durable');"
+[[ "$(curl --noproxy '*' --max-time 3 -sS -o /dev/null -w '%{http_code}' -X POST "$web/api/v1/workflows")" == 403 ]]
+[[ "$(curl --noproxy '*' --max-time 3 -sS -o /dev/null -w '%{http_code}' "$web/api/version")" == 404 ]]
+[[ "$(curl --noproxy '*' --max-time 3 -sS -o /dev/null -w '%{http_code}' -H 'Host: foreign.example' "$web/")" == 421 ]]
+[[ "$(curl --noproxy '*' --max-time 3 -sS -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H 'Origin: http://foreign.example' --data '{}' "$api/v1/workflows")" == 403 ]]
 [[ "$(redis SET nexus:smoke durable)" == "OK" ]]
 "${compose[@]}" down --timeout 10
 "${compose[@]}" up --detach --wait --wait-timeout 90
-[[ "$(sql 'SELECT version_num FROM alembic_version')" == 0001_baseline ]]
+[[ "$(sql 'SELECT version_num FROM alembic_version')" == 0002_workflows ]]
 [[ "$(sql 'SELECT value FROM smoke_marker')" == durable ]]
 [[ "$(redis GET nexus:smoke)" == durable ]]
 expect_http "$web/api/readyz" 200 "$ready"
-echo "Migration revision and both storage markers survived container recreation."
+python3 scripts/reference_examples.py --api "$api" --web "$web" --verify "$tmp/runs.json"
+echo "Migration revision, both storage markers and workflow executions survived container recreation."
 echo "Compose smoke passed."

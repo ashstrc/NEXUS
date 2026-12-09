@@ -1,21 +1,21 @@
 # NEXUS
-Distributed workflow execution engine with durable scheduling, fault-tolerant workers and visual orchestration
+Local-first workflow execution engine
 
 ## Status
 
-**M0 foundation.** The local stack provides a control plane, dependency readiness, a versioned database baseline, and a live dashboard. Scheduling, workflow submission, worker execution, and TraceForce integration are later milestones.
+**M1 reference DAG execution.** Define immutable workflows, execute bounded synthetic tasks sequentially, and inspect durable PostgreSQL results in the local dashboard. Durable scheduling and distributed workers are planned for M2.
 
 ```mermaid
 flowchart LR
     Browser["Local operator"] -->|"127.0.0.1:3001"| Web["React + Nginx"]
     Operator["Local API client"] -->|"127.0.0.1:8766"| API["FastAPI"]
-    Web -->|"/api/readyz · edge network"| API
+    Web -->|"/api/readyz and /api/v1 reads"| API
     subgraph Data["Private data network"]
         DB[("PostgreSQL · authoritative state")]
         Redis[("Redis · future notifications")]
         Migration["One-shot Alembic migration"] --> DB
     end
-    API -->|"SELECT 1"| DB
+    API -->|"Versions, runs, readiness"| DB
     API -->|"PING"| Redis
 ```
 
@@ -55,6 +55,14 @@ For example, the readiness response while Redis is stopped is:
 
 The dashboard uses `/api/readyz` on its own origin. Its initial and failed-request states show unknown dependency status. A valid 503 shows the component statuses returned by the API. The dashboard checks again ten seconds after each completed request and supports manual refresh.
 
+## Run synthetic workflows
+
+```bash
+python3 scripts/reference_examples.py --web http://127.0.0.1:3001
+```
+
+Two versions run in the same order, `source, left, right, join`. Version 1 succeeds and `join` outputs `{"left":3,"right":7}`. Version 2 shows `left` failed, `right` succeeded, and `join` skipped. Open the dashboard and select the printed workflow and run IDs. Restarting the containers with the same volumes retains the versions and run results. [API paths, limits and retry behavior](docs/workflows-v1.md)
+
 ## Tests
 
 ```bash
@@ -62,7 +70,8 @@ uv sync --locked
 uv run --locked ruff format --check
 uv run --locked ruff check
 uv run --locked mypy
-uv run --locked pytest
+uv run --locked pytest -m "not postgres"
+bash scripts/test_postgres.sh
 (cd web && npm ci && npm run lint && npm run typecheck && npm test && npm run build)
 bash scripts/smoke.sh
 ```
@@ -71,19 +80,19 @@ The smoke command owns a disposable Compose project and temporary credentials. R
 
 ## Trust boundary
 
-M0 is for one operator on a trusted local Docker host. Only the API and dashboard bind host ports, both on loopback. API and dashboard access is unauthenticated, internal service traffic uses the local Docker network without TLS, and users with Docker access can inspect container configuration. Public and multi-tenant deployment are outside the design. See [architecture](docs/architecture.md) and the [M0 ADR](docs/adr/0001-local-foundation.md).
+NEXUS is for one operator on a trusted local Docker host. Only the API and dashboard bind host ports, both on loopback. API and dashboard access is unauthenticated, internal service traffic uses the local Docker network without TLS, and users with Docker access can inspect container configuration. Public and multi-tenant deployment are outside the design. See [architecture](docs/architecture.md) and the [M0 ADR](docs/adr/0001-local-foundation.md).
 
 ## Roadmap
 
 | Milestone | Scope |
 | --- | --- |
-| M0 | Reproducible local engineering foundation |
-| M1 | Immutable, versioned DAG definitions and validation |
-| M2 | Durable scheduling and task readiness |
-| M3 | Worker claims, leases, and fencing |
-| M4 | Retries, recovery, and allowlisted deterministic task handlers |
-| M5 | Workflow visibility and operator controls |
-| M6 | TraceForce integration |
-| M7 | End-to-end hardening and operational validation |
+| M0 | Local engineering foundation |
+| M1 | Immutable workflow versions, validation, reference execution and durable history |
+| M2 | Durable scheduling and distributed workers |
+| M3 | Retries, leases and fencing, timeouts, cancellation and crash recovery |
+| M4 | Visual workflow builder and monitoring |
+| M5 | Scheduled workflows and operator and version management |
+| M6 | Reliability experiments and TraceForce integration |
+| M7 | Hardening and release |
 
-M1–M7 are proposed sequencing for future work. Licensing is pending a maintainer decision.
+Licensing is pending maintainer approval.
