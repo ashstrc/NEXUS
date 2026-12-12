@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "name": "synthetic-diamond",
+  "tasks": [
+    {"id": "join", "depends_on": ["right", "left"], "handler": {"type": "collect", "task_ids": ["left", "right"]}},
+    {"id": "right", "depends_on": ["source"], "handler": {"type": "add", "values": [3, 4]}},
+    {"id": "source", "depends_on": [], "handler": {"type": "constant", "value": "synthetic"}},
+    {"id": "left", "depends_on": ["source"], "handler": {"type": "fail"}}
+  ]
+}

@@ -1,29 +1,40 @@
-# M0 architecture
+# NEXUS architecture
 
-NEXUS is a local-first distributed workflow execution engine. M0 establishes the service topology and operational entry points. The API exposes process liveness, dependency readiness, and static version metadata. The dashboard reports readiness against the live API. PostgreSQL holds authoritative persistent state. Redis provides authenticated connectivity for future stream-based notifications.
+M0 establishes the local service topology, operational endpoints and migration baseline. M1 adds a synchronous reference DAG engine and an inspector backed by PostgreSQL. The [workflow contract](workflows-v1.md) defines HTTP resources, schema limits, ordering, statuses and idempotency semantics.
 
-## Startup and recovery
+## Startup and readiness
 
-`config` validates the three generated passwords before the datastores start. PostgreSQL initializes the `nexus` database and its non-superuser owner on a fresh volume. PostgreSQL and Redis report healthy only after an authenticated query or ping. The migration container acquires a transaction-scoped advisory lock and applies the versioned baseline before the API starts. Docker health checks have bounded retries and migration startup is limited to 30 seconds. The web container starts after the API passes liveness.
+`config` validates the three generated passwords before the datastores start. PostgreSQL initializes the `nexus` database and non-superuser owner on a fresh volume. Both datastores report healthy only after an authenticated query or ping. The migration container acquires a transaction-scoped advisory lock and applies Alembic revisions before API startup, with a 30-second startup limit. Revision `0002_workflows` extends the M0 baseline in place. Preserve the PostgreSQL volume and use forward migrations. The M1 downgrade is blocked because it would discard domain data.
 
-Readiness sends fresh probes per request. A failure yields a small 503 response while liveness continues reporting process health. A recovered dependency can pass the next probe without an API restart. The readiness check confirms authentication and a trivial round trip. It does not check Redis persistence, assert schema compatibility, or measure scheduler progress. Initial migration success is an independent startup requirement. `NEXUS_PROBE_TIMEOUT` allows 0.1–5 seconds per parallel probe.
+Docker startup gates the API on successful migration and Redis health. The web container waits for API liveness. Requests to `/readyz` use independent authenticated probes, with a default one-second deadline and a configurable range of 0.1–5 seconds. Dependency failures yield a small 503 response, and a recovered dependency can pass the next probe without a restart. `/healthz` measures process liveness without datastore access. Redis unavailability after startup lowers readiness while versioning, submission and history reads can continue against PostgreSQL. Redis AOF persists local Redis state with its default every-second fsync.
 
-PostgreSQL and Redis use named volumes. Redis enables AOF for local persistence, with its default every-second fsync. An abrupt crash can lose recent Redis writes. Redis is outside the future correctness boundary. A clean shutdown and volume reuse are covered by the smoke test.
+## PostgreSQL transactions
 
-## Local trust and deployment limits
+- `workflows` keeps the name and latest version number. Workflow creation writes this row and version 1 in one transaction. Creating a subsequent version locks the workflow row at READ COMMITTED, increments its number and inserts a snapshot in one transaction. The unique name and unique `(workflow_id, version)` constraint protect concurrent writes. Rollback leaves the previous number available for the next attempt.
+- `workflow_versions` stores the canonical JSON, its content hash and deterministic order. A trigger guards versions against update, delete and truncate. Each snapshot pins the full dependency graph and handlers for future executions. The owning database role remains a trusted administrative boundary.
+- `workflow_runs` references the exact immutable version and enforces global idempotency key uniqueness. After validation and bounded pure execution, the request atomically inserts a terminal run and all `task_results`. A competing insert waits on the unique key. If the other transaction commits, a subsequent READ COMMITTED statement sees its complete run and either returns it or reports a conflict.
+- `task_results` independently stores the zero-based order, direct dependency IDs, terminal outcome and bounded JSON output or fixed error. Constraints guard the permissible row states and enforce distinct task IDs and positions per run. Application execution verifies graph-wide invariants before insertion. The API exposes terminal inserts and reads for run and task records. PostgreSQL commits records together before the service sends success.
+- UUID primary keys and the version uniqueness index support the bounded keyset reads. A run lookup returns at most 64 task rows ordered by position. UTC wall-clock timestamps describe the run interval, and logical task positions describe dependency order. Up to eight workflow database operations may hold connections per API process, with a five-second deadline including the wait for a slot.
 
-The host-facing IPv4 addresses are loopback. The API validates its Host header and the dashboard serves only the local Host names. CORS is disabled and the production proxy exposes only the readiness path. The API, dashboard, and Redis processes run as non-root and drop all Linux capabilities. PostgreSQL’s standard image briefly uses root during volume setup, then runs the database as the `postgres` user. Only the PostgreSQL container and preflight receive the bootstrap credential. The migration and API share the non-superuser database owner for this baseline.
+This path uses no queue, background task, worker, or Redis state. Two callers may perform the same bounded computation when they race, and a response timeout leaves the commit outcome uncertain. The documented same-key retry resolves that outcome.
 
-Datastore credentials are environment variables in local containers. The generated file is mode 0600 and excluded from version control and build contexts. Treat the host, Docker daemon, and people with local port access as trusted. The design has no application-level login or TLS. Local processes can call the read-only endpoints, and Docker operators can read credentials and persistent data. The same-origin proxy and Host checks narrow browser access but do not establish user identity. Image digests and dependency locks require deliberate security updates.
+## Local trust boundary
 
-## Future module boundaries
+The API and web bind host ports on IPv4 loopback. The API validates the Host header and the production dashboard serves the local Host names. CORS is disabled. The dashboard proxies explicit read routes to the local API and renders persisted values as text. Direct API mutations require bounded UTF-8 JSON and enforce local same-origin policy for browser requests. Application and proxy access logging are disabled so client-supplied URL values are omitted. Validation and storage errors use fixed codes. Real credentials belong only in the generated, private environment file. Submissions carry synthetic values, and the service has no way to determine whether an arbitrary JSON string contains a secret.
 
-| Boundary | Responsibility |
+Database and Redis ports stay private. API, dashboard and Redis run as non-root with Linux capabilities dropped. PostgreSQL's standard image begins as root for volume setup and runs the database as `postgres`. Only bootstrap and preflight receive the administrator credential. The API and migration share the non-superuser database owner. Trust the host, Docker daemon and local port users. Access is unauthenticated and internal transport uses the Docker network without TLS. Public and multi-tenant deployment are outside this design. [M0 foundation decision](adr/0001-local-foundation.md)
+
+## Milestone sequence
+
+| Milestone | Scope |
 | --- | --- |
-| Control plane | Validate request shape and expose workflow definitions and run status in later milestones. |
-| Scheduler | Validate immutable versioned DAGs, resolve prerequisites from durable state, and release eligible tasks. |
-| Worker | Claim durable attempts using leases and fencing, run named allowlisted deterministic handlers, and commit results through fenced transitions. |
-| PostgreSQL | Authoritative definitions, run state, and task attempts. |
-| Redis Streams | Best-effort wake-up hints. Lost or duplicate notifications must be recoverable from PostgreSQL. |
+| M0 | Local engineering foundation |
+| M1 | Immutable workflow versions, validation, reference execution and durable history |
+| M2 | Durable scheduling and distributed workers |
+| M3 | Retries, leases and fencing, timeouts, cancellation and crash recovery |
+| M4 | Visual workflow builder and monitoring |
+| M5 | Scheduled workflows and operator and version management |
+| M6 | Reliability experiments and TraceForce integration |
+| M7 | Hardening and release |
 
-Future delivery is at-least-once. Handlers must be idempotent and stale workers must be fenced from committing state changes. The planned execution model limits work to explicit deterministic handlers. Arbitrary shell commands, user-supplied code, outbound calls, and plugins are outside M0.
+PostgreSQL remains the authority when durable scheduling arrives. Redis notifications can serve as best-effort hints. Licensing is pending maintainer approval.

@@ -83,3 +83,32 @@ dd, .timestamp { font-size: .875rem; }
 @media (max-width: 34rem) {
   .summary { align-items: flex-start; flex-direction: column; }
 }
+
+.inspector { margin-top: 3rem; padding-top: 1.5rem; border-top: 1px solid var(--border); }
+.history-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-top: 1rem; }
+.history { background: var(--panel); border: 1px solid var(--border); border-radius: .85rem; padding: 1rem; overflow-wrap: anywhere; }
+.history h3, .history h4 { margin: 0 0 .7rem; }
+.records { list-style: none; padding: 0; display: grid; gap: .45rem; margin: 0; }
+.records button { width: 100%; text-align: left; }
+.records button[aria-pressed="true"] { border-color: #c9ccfa; background: #343f62; }
+.records button time { margin-right: .5rem; }
+.records small { display: block; color: var(--muted); }
+.record-detail { border-top: 1px solid var(--border); margin-top: 1rem; padding-top: 1rem; }
+.pagination { display: flex; gap: .5rem; margin-top: .8rem; }
+.pagination button:disabled { opacity: .65; cursor: default; }
+.load-error button { margin-top: .5rem; }
+.task-order { margin-bottom: 0; padding-left: 1.6rem; }
+.task-order li { border-bottom: 1px solid var(--border); padding: .55rem 0; }
+.task-order li:last-child { border-bottom: none; }
+.prerequisites { display: block; color: var(--muted); font-size: .875rem; }
+.succeeded { color: #86e6ba; }
+.failed { color: #ffb5a7; }
+.skipped { color: #ffd58d; }
+.handler { color: #c9ccfa; }
+.record-detail details { margin-top: .25rem; }
+.record-detail summary { cursor: pointer; width: fit-content; }
+.record-detail pre { white-space: pre-wrap; max-height: 16rem; overflow: auto; }
+
+@media (max-width: 43rem) {
+  .history-grid { grid-template-columns: 1fr; }
+}

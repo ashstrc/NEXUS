@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { fetchReadiness, type Readiness } from "./readiness";
 
 type Status =
@@ -11,7 +11,7 @@ const dependencies = [
   { key: "redis", name: "Redis", description: "Notification transport" },
 ] as const;
 
-export function Dashboard() {
+export function Dashboard({ children }: { children?: ReactNode }) {
   const [status, setStatus] = useState<Status>({ kind: "loading" });
   const [refresh, setRefresh] = useState(0);
 
@@ -53,7 +53,7 @@ export function Dashboard() {
     <div className="shell">
       <header className="masthead">
         <span className="wordmark">NEXUS</span>
-        <span className="milestone">M0 foundation</span>
+        <span className="milestone">M1 · Reference execution</span>
       </header>
       <main>
         <div className="title">
@@ -93,6 +93,7 @@ export function Dashboard() {
             {status.at.toLocaleTimeString()}
           </time></p>
         )}
+        {children}
       </main>
     </div>
   );

@@ -1,4 +1,4 @@
-name: M0 CI
+name: M1 CI
 
 on:
   pull_request:
@@ -27,7 +27,8 @@ jobs:
       - run: uv run --locked ruff format --check
       - run: uv run --locked ruff check
       - run: uv run --locked mypy
-      - run: uv run --locked pytest
+      - run: uv run --locked pytest -m "not postgres"
+      - run: bash scripts/test_postgres.sh
 
   frontend:
     runs-on: ubuntu-24.04

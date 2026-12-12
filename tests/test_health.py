@@ -117,8 +117,8 @@ def test_metadata_and_surface(settings: Settings) -> None:
         assert version.status_code == 200
         assert version.json() == {
             "service": "nexus-control-plane",
-            "version": "0.1.0",
-            "milestone": "M0",
+            "version": "0.2.0",
+            "milestone": "M1",
         }
         assert client.get("/docs").status_code == 404
         assert client.get("/openapi.json").status_code == 404
@@ -127,12 +127,5 @@ def test_metadata_and_surface(settings: Settings) -> None:
             client.get("/healthz", headers={"Host": "external.example"}).status_code
             == 400
         )
-        assert {
-            route.path
-            for route in create_app(settings).routes
-            if hasattr(route, "path")
-        } == {
-            "/healthz",
-            "/readyz",
-            "/version",
-        }
+        assert client.get("/v1/workflows?limit=0").status_code == 422
+        assert client.delete("/v1/workflows").status_code == 405
