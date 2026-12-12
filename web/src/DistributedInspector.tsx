@@ -1,7 +1,10 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { RequestError, write } from "./control";
+import { GraphCanvas } from "./GraphCanvas";
+import { layout } from "./graphDraft";
 import { Prerequisites } from "./Inspector";
 import { History, Remote } from "./Remote";
-import { distributedDetail, distributedPage } from "./workflowResponses";
+import { distributedDetail, distributedPage, distributedSummary } from "./workflowResponses";
 
 const path = "/api/v1/distributed-runs";
 
@@ -23,11 +26,37 @@ function Times({ values }: { values: [string, string | null][] }) {
   );
 }
 
-export function DistributedInspector() {
-  const [selected, setSelected] = useState<string>();
+export function DistributedInspector({ initialRunId, interactive = false }: {
+  initialRunId?: string; interactive?: boolean;
+} = {}) {
+  const [selected, setSelected] = useState(initialRunId);
+  const [refresh, setRefresh] = useState(0);
+  const [feedback, setFeedback] = useState<string>();
+  const [cancelling, setCancelling] = useState(false);
+  const [focused, setFocused] = useState<string>();
+  const cancelLock = useRef(false);
+
+  async function cancel(runId: string) {
+    if (cancelLock.current || !window.confirm("Cancel this distributed run? Committed task results are kept.")) return;
+    cancelLock.current = true;
+    setCancelling(true);
+    setFeedback(undefined);
+    try {
+      await write(`/distributed-runs/${runId}/cancel`, {}, distributedSummary);
+      setFeedback("Cancellation recorded.");
+    } catch (error) {
+      setFeedback(error instanceof RequestError && error.code === "run_terminal"
+        ? "The run completed before cancellation. Showing its committed outcome."
+        : "Cancellation could not be confirmed. The run state has been refreshed. You can retry if it is still active.");
+    } finally {
+      setRefresh((value) => value + 1);
+      setCancelling(false);
+      cancelLock.current = false;
+    }
+  }
 
   return (
-    <section className="inspector" aria-labelledby="distributed">
+    <section className={interactive ? "run-monitor" : "inspector"} aria-labelledby="distributed">
       <h2 id="distributed">Distributed runs</h2>
       <div className="history-grid">
         <section className="history" aria-labelledby="distributed-history">
@@ -35,7 +64,7 @@ export function DistributedInspector() {
           <History path={path} decode={distributedPage} poll empty="No distributed runs recorded.">
             {(run) => (
               <li key={run.id}>
-                <button aria-pressed={selected === run.id} onClick={() => setSelected(run.id)}>
+                <button aria-pressed={selected === run.id} disabled={cancelling} onClick={() => { setSelected(run.id); setFocused(undefined); setFeedback(undefined); }}>
                   <LocalTime stamp={run.created_at} />
                   <span className={run.status}>{run.status}</span>
                   <small>{run.id}</small>
@@ -48,16 +77,26 @@ export function DistributedInspector() {
         <section className="history" aria-labelledby="distributed-tasks">
           <h3 id="distributed-tasks">Distributed run tasks</h3>
           {selected ? (
-            <Remote path={`${path}/${selected}`} decode={distributedDetail} shouldPoll={live}>
+            <Remote key={refresh} path={`${path}/${selected}`} decode={distributedDetail} shouldPoll={live}>
               {(run) => (
                 <>
-                  <p role="status">Run <span className={run.status}>{run.status}</span></p>
+                  <div className="run-heading">
+                    <p role="status">Run <span className={`state-pill ${run.status}`}>{run.status}</span></p>
+                    {interactive && live(run) && <button className="danger" disabled={cancelling}
+                      onClick={() => { void cancel(run.id); }}>Cancel run</button>}
+                  </div>
+                  {interactive && <p>Run ID <code>{run.id}</code></p>}
+                  {feedback && <p className="action-note" role="status">{feedback}</p>}
                   <p>Version <code>{run.version_id}</code></p>
                   <Times values={[["Queued", run.created_at], ["Started", run.started_at], [run.cancelled_at ? "Cancelled" : "Finished", run.finished_at]]} />
+                  {interactive && (
+                    <RunGraph key={run.id} tasks={run.tasks} focused={focused} onFocus={setFocused} />
+                  )}
                   <ol className="task-order" aria-label="Distributed task results">
                     {run.tasks.map((task) => (
-                      <li key={task.task_id}>
-                        <strong>{task.task_id}</strong> <span className={task.status}>{task.status === "retry_wait" ? "Waiting to retry" : task.status}</span>
+                      <li key={task.task_id} className={focused === task.task_id ? "task-highlight" : undefined}>
+                        {interactive ? <button className="task-link" onClick={() => setFocused(task.task_id)}>{task.task_id}</button>
+                          : <strong>{task.task_id}</strong>} <span className={task.status}>{task.status === "retry_wait" ? "Waiting to retry" : task.status}</span>
                         <Prerequisites dependencies={task.depends_on} />
                         {task.worker_id && <p>Worker <code>{task.worker_id}</code></p>}
                         {task.error_code && <code>{task.error_code}</code>}
@@ -109,5 +148,22 @@ export function DistributedInspector() {
         </section>
       </div>
     </section>
+  );
+}
+
+
+function RunGraph({ tasks, focused, onFocus }: {
+  tasks: ReturnType<typeof distributedDetail>["tasks"];
+  focused?: string;
+  onFocus: (id: string) => void;
+}) {
+  const points = layout(tasks.map((task) => ({ id: task.task_id, depends_on: task.depends_on })));
+  return (
+    <div className="monitor-graph">
+      <GraphCanvas tasks={tasks.map((task) => ({
+        key: task.task_id, id: task.task_id, label: task.attempt_count === 1 ? "1 attempt" : `${task.attempt_count} attempts`,
+        parents: task.depends_on, point: points.get(task.task_id)!, status: task.status,
+      }))} selected={focused} onSelect={onFocus} />
+    </div>
   );
 }

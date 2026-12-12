@@ -3,7 +3,7 @@ Local-first workflow execution engine
 
 ## Status
 
-**M3 crash recovery.** Distributed workers use renewable leases and fenced attempts. PostgreSQL schedules bounded retries after worker loss or execution timeout. The local dashboard shows task and attempt history, and the API supports cancellation.
+**M4 visual workflow workspace.** Design and validate a DAG, publish an immutable version, and run it through the distributed engine. The workspace displays live task states, retry eligibility and committed attempts.
 
 ```mermaid
 flowchart LR
@@ -39,7 +39,7 @@ curl --fail http://127.0.0.1:8766/readyz
 curl --fail http://127.0.0.1:8766/version
 ```
 
-Open [the dashboard](http://127.0.0.1:3001/) locally. Add `NEXUS_API_PORT` or `NEXUS_WEB_PORT` to the generated `.env` to change host ports. Containers keep their internal ports, so the dashboard proxy works with either host port setting.
+Open [the workspace](http://127.0.0.1:3001/) locally. Add `NEXUS_API_PORT` or `NEXUS_WEB_PORT` to the generated `.env` to change host ports. Containers keep their internal ports, so the dashboard proxy works with either host port setting.
 
 `docker compose down` stops the stack and retains the PostgreSQL and Redis volumes. Keep the generated `.env` with its volumes. Changing the PostgreSQL passwords in the file after initialization requires corresponding role changes in the running database.
 
@@ -57,9 +57,13 @@ For example, the readiness response while Redis is stopped is:
 {"status":"unavailable","dependencies":{"postgres":"up","redis":"down"}}
 ```
 
-The dashboard uses `/api/readyz` on its own origin. Its initial and failed-request states show unknown dependency status. A valid 503 shows the component statuses returned by the API. The dashboard checks again ten seconds after each completed request and supports manual refresh.
+The workspace uses `/api/readyz` on its own origin. Its initial and failed-request states show unknown dependency status. A valid 503 shows the component statuses returned by the API. The dashboard checks again ten seconds after each completed request and supports manual refresh.
 
-## Run synthetic workflows
+## Build and run workflows
+
+Select **Use diamond template** to create a draft. Set its name, validate it, and publish v1. **Run published version** submits the selected version and opens live distributed history. Select **Edit as draft** to create a later version. **System & reference** shows readiness and synchronous run history. [Visual walkthrough, browser checks and upgrade](docs/workspace.md)
+
+## Run synthetic workflows from the CLI
 
 ```bash
 python3 scripts/reference_examples.py --web http://127.0.0.1:3001

@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 tmp="$(mktemp -d)"
-project="nexus-m3-$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
+project="nexus-m4-$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
 compose=(docker compose --project-name "$project" --env-file "$tmp/.env" -f compose.yaml)
 unset NEXUS_POSTGRES_PASSWORD NEXUS_POSTGRES_ADMIN_PASSWORD NEXUS_REDIS_PASSWORD
 export NEXUS_API_PORT="${NEXUS_SMOKE_API_PORT:-8766}"
@@ -159,11 +159,11 @@ echo "Populated M1 version snapshots, results and same-key replay preserved."
 ready='{"status":"ready","dependencies":{"postgres":"up","redis":"up"}}'
 alive='{"status":"alive"}'
 expect_http "$api/healthz" 200 "$alive"
-expect_http "$api/version" 200 '{"service":"nexus-control-plane","version":"0.4.0","milestone":"M3"}'
+expect_http "$api/version" 200 '{"service":"nexus-control-plane","version":"0.5.0","milestone":"M4"}'
 expect_http "$api/readyz" 200 "$ready"
 expect_http "$web/api/readyz" 200 "$ready"
 curl --noproxy '*' --max-time 3 -fsS "$web/" -o "$tmp/index.html"
-grep -Fq '<title>NEXUS · System status</title>' "$tmp/index.html"
+grep -Fq '<title>NEXUS · Workflow workspace</title>' "$tmp/index.html"
 echo "Dashboard HTML served successfully."
 
 [[ "$("${compose[@]}" port api 8766)" == "127.0.0.1:$NEXUS_API_PORT" ]]
@@ -240,4 +240,9 @@ python3 scripts/reference_examples.py --api "$api" --web "$web" --verify "$tmp/m
 python3 -m scripts.distributed_examples --api "$api" --web "$web" --verify "$tmp/distributed.json"
 python3 -m scripts.distributed_examples --api "$api" --web "$web" --verify "$tmp/recovered.json"
 echo "Migration revision, storage markers, run histories and recovery attempts survived container recreation."
+if [[ "${NEXUS_SMOKE_BROWSER:-0}" == 1 ]]; then
+  export NEXUS_E2E_API="$api" NEXUS_E2E_WEB="$web"
+  export NEXUS_E2E_PROJECT="$project" NEXUS_E2E_ENV="$tmp/.env"
+  (cd web && npm run test:browser)
+fi
 echo "Compose smoke passed."

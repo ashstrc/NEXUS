@@ -10,3 +10,6 @@ __pycache__/
 node_modules/
 dist/
 coverage/
+
+web/test-results/
+web/playwright-report/

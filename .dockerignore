@@ -18,6 +18,7 @@
 !web/tsconfig.json
 !web/vite.config.ts
 !web/nginx.conf
+!web/licenses.mjs
 !web/src/
 !web/src/*.ts
 !web/src/*.tsx
