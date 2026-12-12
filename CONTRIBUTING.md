@@ -30,3 +30,8 @@ For a targeted browser check after running the synthetic examples, inspect both 
 ## Migrations
 
 Create schema changes with a new Alembic revision and exercise it on a disposable database. The migration container runs `alembic upgrade head` before API startup. Revision `0001_baseline` establishes Alembic's version table. Revision `0002_workflows` adds M1 tables without changing the baseline. The PostgreSQL initialization script runs only on a fresh volume and creates the application role and database.
+
+
+## Chromium workspace checks
+
+The Vite development proxy supplies real API reads. Use the Compose workspace for browser validation and write actions. After `npm ci` in `web/`, install the pinned Playwright Chromium revision with `npm exec -- playwright install --only-shell chromium`. From the root run `NEXUS_SMOKE_BROWSER=1 bash scripts/smoke.sh` to exercise the isolated production topology.

@@ -1,4 +1,4 @@
-name: M3 CI
+name: M4 CI
 
 on:
   pull_request:
@@ -58,4 +58,14 @@ jobs:
         with:
           persist-credentials: false
       - run: docker compose version
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: web/.node-version
+          package-manager-cache: false
+      - run: npm ci --no-audit --no-fund
+        working-directory: web
+      - run: npm exec -- playwright install --only-shell chromium
+        working-directory: web
       - run: bash scripts/smoke.sh
+        env:
+          NEXUS_SMOKE_BROWSER: '1'

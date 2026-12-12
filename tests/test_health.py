@@ -117,8 +117,8 @@ def test_metadata_and_surface(settings: Settings) -> None:
         assert version.status_code == 200
         assert version.json() == {
             "service": "nexus-control-plane",
-            "version": "0.4.0",
-            "milestone": "M3",
+            "version": "0.5.0",
+            "milestone": "M4",
         }
         assert client.get("/docs").status_code == 404
         assert client.get("/openapi.json").status_code == 404

@@ -11,7 +11,7 @@ const dependencies = [
   { key: "redis", name: "Redis", description: "Notification transport" },
 ] as const;
 
-export function Dashboard({ children }: { children?: ReactNode }) {
+export function Dashboard({ children, embedded }: { children?: ReactNode; embedded?: boolean }) {
   const [status, setStatus] = useState<Status>({ kind: "loading" });
   const [refresh, setRefresh] = useState(0);
 
@@ -49,13 +49,14 @@ export function Dashboard({ children }: { children?: ReactNode }) {
     unavailable: "The control plane responded, but at least one dependency check failed.",
   }[state];
 
+  const Content = embedded ? "div" : "main";
   return (
     <div className="shell">
-      <header className="masthead">
+      {!embedded && <header className="masthead">
         <span className="wordmark">NEXUS</span>
-        <span className="milestone">M3 · Crash recovery</span>
-      </header>
-      <main>
+        <span className="milestone">M4 · Workflow workspace</span>
+      </header>}
+      <Content>
         <div className="title">
           <h1>System status</h1>
           <p>Live readiness for the local control plane.</p>
@@ -94,7 +95,7 @@ export function Dashboard({ children }: { children?: ReactNode }) {
           </time></p>
         )}
         {children}
-      </main>
+      </Content>
     </div>
   );
 }

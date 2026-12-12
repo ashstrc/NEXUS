@@ -14,6 +14,7 @@ from nexus.workflow import (
     Graph,
     StrictModel,
     build_graph,
+    definition_hash,
     parse_json,
     parse_uuid,
 )
@@ -98,6 +99,14 @@ async def run_request(request: Request) -> tuple[UUID, str]:
 def create_router(store: WorkflowStore) -> APIRouter:
     router = APIRouter(prefix="/v1")
 
+    @router.post("/workflow-validation")
+    async def validate_workflow(request: Request) -> Item:
+        graph = await request_graph(request)
+        return {
+            "definition_hash": definition_hash(graph.serialized),
+            "task_order": [task_id for task_id in graph.order],
+        }
+
     @router.post("/workflows", status_code=201)
     async def create_workflow(request: Request, response: Response) -> Item:
         result = await store.create_workflow(await request_graph(request))
@@ -107,7 +116,15 @@ def create_router(store: WorkflowStore) -> APIRouter:
         return result
 
     @router.get("/workflows")
-    async def list_workflows(limit: Limit = 20, cursor: UUIDCursor = None) -> Item:
+    async def list_workflows(
+        limit: Limit = 20,
+        cursor: UUIDCursor = None,
+        name: Annotated[str | None, Query(pattern=r"^[a-z][a-z0-9_-]{0,63}$")] = None,
+    ) -> Item:
+        if name is not None:
+            if cursor is not None:
+                raise ContractError("invalid_parameter")
+            return await store.lookup_workflow(name)
         return await store.list_workflows(
             limit, parse_uuid(cursor) if cursor is not None else None
         )

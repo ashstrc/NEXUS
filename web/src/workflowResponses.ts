@@ -1,3 +1,5 @@
+import { constantJson, operands, type Definition, type Handler } from "./graphDraft";
+
 type RecordData = Record<string, unknown>;
 
 export interface Page<T> {
@@ -189,7 +191,7 @@ function optionalTimestamp(value: unknown): string | null {
   return value === null ? null : timestamp(value);
 }
 
-function distributedSummary(value: unknown): DistributedRun {
+export function distributedSummary(value: unknown): DistributedRun {
   const run = object(value);
   const { status } = run;
   if (status !== "queued" && status !== "running" && status !== "succeeded" && status !== "failed" && status !== "cancelled") invalid();
@@ -278,4 +280,40 @@ export function distributedDetail(data: unknown): DistributedRun & { tasks: Dist
   });
   if (!tasks.length) invalid();
   return { ...distributedSummary(data), tasks };
+}
+
+
+export interface Publication extends Version {
+  workflow_id: string;
+  definition_hash: string;
+  definition: Definition;
+}
+
+export function publication(data: unknown): Publication {
+  const value = object(data);
+  const decoded = versionDetail(value);
+  const rawTasks = array(decoded.definition.tasks, 64).map(object);
+  const tasks = rawTasks.map((task) => {
+    const spec = object(task.handler);
+    let handler: Handler;
+    switch (spec.type) {
+      case "constant": handler = { type: "constant", value: constantJson(JSON.stringify(spec.value)) }; break;
+      case "add": handler = { type: "add", values: operands(array(spec.values, 16).join(",")) }; break;
+      case "collect": handler = { type: "collect", task_ids: dependencies(spec.task_ids) }; break;
+      case "fail": handler = { type: "fail" }; break;
+      default: invalid();
+    }
+    return { id: text(task.id, identifier), depends_on: dependencies(task.depends_on), handler };
+  });
+  return {
+    id: text(value.id, uuid),
+    workflow_id: text(value.workflow_id, uuid),
+    version: versionNumber(value.version),
+    definition_hash: text(value.definition_hash, /^[a-f0-9]{64}$/),
+    definition: { schema_version: 1, name: text(decoded.definition.name, identifier), tasks },
+  };
+}
+
+export function validatedHash(data: unknown): string {
+  return text(object(data).definition_hash, /^[a-f0-9]{64}$/);
 }

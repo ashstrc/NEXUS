@@ -157,6 +157,13 @@ class WorkflowStore:
                 )
         return page(rows, limit, "id")
 
+    async def lookup_workflow(self, name: str) -> Item:
+        async with self.connection() as conn:
+            rows = await conn.fetch(
+                f"SELECT {WORKFLOW_FIELDS} FROM workflows WHERE name = $1", name
+            )
+        return page(rows, 1, "id")
+
     async def get_workflow(self, workflow_id: UUID) -> Item:
         async with self.connection() as conn:
             return item(
