@@ -59,14 +59,21 @@ test("visual diamond, immutable publication, execution, durable retries and canc
   await expect(page.getByRole("button", { name: "Select task constant-1" })).toHaveCount(0);
 
   await page.getByRole("button", { name: "Select task source" }).click();
-  await page.getByLabel("Prerequisite", { exact: true }).selectOption("join");
+  await page.getByRole("combobox", { name: "Prerequisite", exact: true }).selectOption("join");
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("cycle");
   await page.getByRole("button", { name: "Select task right" }).click();
   await page.getByRole("button", { name: "Disconnect source" }).click();
-  await page.getByLabel("Prerequisite", { exact: true }).selectOption("source");
-  await page.getByRole("button", { name: "Connect", exact: true }).focus();
-  await page.keyboard.press("Enter");
+  const output = canvas.getByRole("group", { name: "Canvas task source" }).locator(".react-flow__handle.source");
+  const input = canvas.getByRole("group", { name: "Canvas task right" }).locator(".react-flow__handle.target");
+  await output.scrollIntoViewIfNeeded();
+  await input.scrollIntoViewIfNeeded();
+  const [start, end] = await Promise.all([output.boundingBox(), input.boundingBox()]);
+  expect(start && end).toBeTruthy();
+  await page.mouse.move(start!.x + start!.width / 2, start!.y + start!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(end!.x + end!.width / 2, end!.y + end!.height / 2, { steps: 12 });
+  await page.mouse.up();
   await expect(page.getByRole("button", { name: "Disconnect source" })).toBeVisible();
   await page.getByRole("textbox", { name: "Integer operands" }).fill("1000001");
   await expect(page.getByRole("button", { name: "Validate", exact: true })).toBeDisabled();
@@ -81,7 +88,7 @@ test("visual diamond, immutable publication, execution, durable retries and canc
 
   await page.getByRole("button", { name: "Edit as draft" }).click();
   await page.getByRole("button", { name: "Select task left" }).click();
-  await page.getByLabel("Handler", { exact: true }).selectOption("fail");
+  await page.getByRole("combobox", { name: "Handler", exact: true }).selectOption("fail");
   page.once("dialog", (dialog) => void dialog.dismiss());
   await page.getByRole("button", { name: "Discard draft" }).click();
   await expect(page.getByText("Unsaved draft", { exact: true })).toBeVisible();
@@ -136,6 +143,7 @@ test("narrow keyboard editing and accessible configuration", async ({ page }) =>
   await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Workflow builder" })).toBeVisible();
   await page.keyboard.press("Tab");
   await expect(page.getByText("Skip to workspace")).toBeFocused();
   await page.getByRole("button", { name: "New workflow", exact: true }).focus();
@@ -146,7 +154,7 @@ test("narrow keyboard editing and accessible configuration", async ({ page }) =>
   await page.getByRole("textbox", { name: "JSON value" }).fill('{"value":5}');
   await page.getByRole("button", { name: "Add integers" }).focus();
   await page.keyboard.press("Enter");
-  await page.getByLabel("Prerequisite", { exact: true }).selectOption({ label: "constant-1" });
+  await page.getByRole("combobox", { name: "Prerequisite", exact: true }).selectOption({ label: "constant-1" });
   await page.getByRole("button", { name: "Connect", exact: true }).focus();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("button", { name: "Disconnect constant-1" })).toBeVisible();

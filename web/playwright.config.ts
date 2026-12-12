@@ -7,6 +7,7 @@ export default defineConfig({
   workers: 1,
   use: {
     ...devices["Desktop Chrome"],
+    actionTimeout: 12000,
     baseURL: process.env.NEXUS_E2E_WEB ?? "http://127.0.0.1:3001",
     launchOptions: process.env.NEXUS_E2E_CHROMIUM ? { executablePath: process.env.NEXUS_E2E_CHROMIUM } : {},
   },

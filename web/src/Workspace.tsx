@@ -316,6 +316,7 @@ export function Workspace() {
                   {published && <dl className="publication-meta">
                     <div><dt>{draft ? "Source version" : "Version ID"}</dt><dd><code>{published.id}</code></dd></div>
                     <div><dt>Definition hash</dt><dd><code>{published.definition_hash}</code></dd></div>
+                    {!draft && <div><dt>Validation</dt><dd>Server validated</dd></div>}
                   </dl>}
                   {!draft && published && <RunControls key={published.id} disabled={busy || Boolean(intent)} onRun={submitRun} />}
                 </>

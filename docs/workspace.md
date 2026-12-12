@@ -10,6 +10,8 @@ docker compose up --detach --wait --wait-timeout 90
 
 Open [the workspace](http://127.0.0.1:3001/). The API remains at port 8766. To upgrade from M3, keep the Compose project, environment file and volumes, build the new images and start the stack. M4 uses the existing `0004_attempts` schema.
 
+![Chromium capture of the desktop workflow builder with an unpublished diamond draft and the Collect configuration open](workspace-preview.png)
+
 ## Build and run a synthetic diamond
 
 1. In **Builder**, select **Use diamond template**. Give the draft a unique workflow name. Select nodes in the canvas or use the task list. Try disconnecting **source** from **right**, then reconnect it by dragging from the source output handle to the right input handle or by selecting **Prerequisite** and pressing **Connect**.
