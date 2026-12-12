@@ -40,7 +40,7 @@ def verify_runs(base: str, runs: list[dict[str, Any]]) -> None:
         assert persisted == saved
 
 
-def submit(base: str) -> list[dict[str, Any]]:
+def example_versions(base: str) -> list[dict[str, Any]]:
     name = f"synthetic-diamond-{uuid4().hex}"
     versions: list[dict[str, Any]] = []
     for filename in ("diamond.json", "failure.json"):
@@ -56,6 +56,11 @@ def submit(base: str) -> list[dict[str, Any]]:
             version["version"] == len(versions) + 1 and version["task_order"] == ORDER
         )
         versions.append(version)
+    return versions
+
+
+def submit(base: str) -> list[dict[str, Any]]:
+    versions = example_versions(base)
     runs = []
     for version, expected in zip(versions, ("succeeded", "failed"), strict=True):
         key = f"example-{uuid4().hex}"
@@ -74,7 +79,9 @@ def submit(base: str) -> list[dict[str, Any]]:
                 None,
                 "dependency_failed",
             ]
-        print(f"{name} v{version['version']} {run['id']} {run['status']}")
+        print(
+            f"{version['definition']['name']} v{version['version']} {run['id']} {run['status']}"
+        )
         runs.append(run)
     return runs
 

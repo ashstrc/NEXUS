@@ -98,6 +98,26 @@ services:
       retries: 10
       start_period: 3s
 
+  scheduler:
+    <<: *backend
+    command: [python, -m, nexus.runtime, scheduler]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    networks: [data]
+    stop_grace_period: 12s
+
+  worker:
+    <<: *backend
+    command: [python, -m, nexus.runtime, worker]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    networks: [data]
+    stop_grace_period: 12s
+    deploy:
+      replicas: 2
+
   web:
     build:
       context: .

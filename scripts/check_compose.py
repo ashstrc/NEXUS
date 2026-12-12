@@ -7,7 +7,16 @@ from typing import Any
 
 def check(config: dict[str, Any]) -> None:
     services = config["services"]
-    assert set(services) == {"api", "web", "db", "redis", "migrate", "config"}
+    assert set(services) == {
+        "api",
+        "web",
+        "db",
+        "redis",
+        "migrate",
+        "config",
+        "scheduler",
+        "worker",
+    }
     expected_ports = {
         "api": (os.environ.get("NEXUS_API_PORT", "8766"), 8766),
         "web": (os.environ.get("NEXUS_WEB_PORT", "3001"), 8080),
@@ -35,7 +44,12 @@ def check(config: dict[str, Any]) -> None:
     assert set(services["web"]["networks"]) == {"edge"}
     assert set(services["api"]["networks"]) == {"data", "edge"}
     assert services["config"]["network_mode"] == "none"
-    assert "NEXUS_POSTGRES_ADMIN_PASSWORD" not in services["api"]["environment"]
+    for name in ("api", "scheduler", "worker"):
+        assert "NEXUS_POSTGRES_ADMIN_PASSWORD" not in services[name]["environment"]
+        assert services[name]["read_only"] and services[name]["cap_drop"] == ["ALL"]
+    for name in ("scheduler", "worker"):
+        assert set(services[name]["networks"]) == {"data"}
+    assert services["worker"]["deploy"]["replicas"] == 2
 
 
 if __name__ == "__main__":
