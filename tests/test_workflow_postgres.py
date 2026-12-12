@@ -48,8 +48,7 @@ async def test_fresh_database_and_end_to_end_run_after_api_restart(
     db_settings: Settings,
 ) -> None:
     assert (
-        await sql.fetchval("SELECT version_num FROM alembic_version")
-        == "0003_distributed"
+        await sql.fetchval("SELECT version_num FROM alembic_version") == "0004_attempts"
     )
     definition = sample(
         task("join", "right", "left", type="collect", task_ids=["left", "right"]),

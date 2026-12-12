@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 tmp="$(mktemp -d)"
-project="nexus-m2-$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
+project="nexus-m3-$(python3 -c 'import secrets; print(secrets.token_hex(8))')"
 compose=(docker compose --project-name "$project" --env-file "$tmp/.env" -f compose.yaml)
 unset NEXUS_POSTGRES_PASSWORD NEXUS_POSTGRES_ADMIN_PASSWORD NEXUS_REDIS_PASSWORD
 export NEXUS_API_PORT="${NEXUS_SMOKE_API_PORT:-8766}"
@@ -88,7 +88,7 @@ sql "CREATE TABLE smoke_marker (value text NOT NULL); INSERT INTO smoke_marker V
 [[ "$(sql 'SELECT version_num FROM alembic_version')" == 0002_workflows ]]
 "${compose[@]}" up --detach --wait --wait-timeout 45 redis
 # Exercise the preserved reference API against the populated M1 schema before
-# the normal migration service applies M2. Only this disposable stack uses --no-deps.
+# the normal migration service applies M3. Only this disposable stack uses --no-deps.
 "${compose[@]}" up --detach --no-deps --wait --wait-timeout 45 api web
 python3 scripts/reference_examples.py --api "$api" --web "$web" --save "$tmp/m1-runs.json"
 m1_digest() {
@@ -102,19 +102,64 @@ m1_before="$(m1_digest)"
 m1_key="$(sql 'SELECT idempotency_key FROM workflow_runs ORDER BY id LIMIT 1')"
 m1_version="$(sql 'SELECT version_id FROM workflow_runs ORDER BY id LIMIT 1')"
 
-"${compose[@]}" up --detach --wait --wait-timeout 90
+"${compose[@]}" run --rm --no-deps migrate alembic upgrade 0003_distributed
 [[ "$(sql 'SELECT version_num FROM alembic_version')" == 0003_distributed ]]
+sql "$(cat tests/fixtures/populated_m2.sql)"
+m2_digest() {
+  sql "SELECT md5(json_build_array(
+    (SELECT json_build_array(id, version_id, idempotency_key, status, created_at, reconcile_at, started_at, finished_at)
+     FROM distributed_runs WHERE idempotency_key = 'smoke-m2-terminal'),
+    (SELECT json_agg(json_build_array(t.position, t.task_id, t.depends_on, t.status,
+       t.worker_id, t.claim_token, t.claim_deadline, t.ready_at, t.started_at, t.finished_at, t.output, t.error_code)
+       ORDER BY t.position)
+     FROM distributed_tasks t JOIN distributed_runs r ON r.id = t.run_id
+     WHERE r.idempotency_key = 'smoke-m2-terminal')
+  )::text)"
+}
+m2_before="$(m2_digest)"
+
+"${compose[@]}" up --detach --wait --wait-timeout 90
+[[ "$(sql 'SELECT version_num FROM alembic_version')" == 0004_attempts ]]
 [[ "$(sql 'SELECT value FROM smoke_marker')" == durable ]]
 [[ "$(curl --noproxy '*' --max-time 8 -sS -o /dev/null -w '%{http_code}' \
   -H 'Content-Type: application/json' -H "Idempotency-Key: $m1_key" \
   --data "{\"version_id\":\"$m1_version\"}" "$api/v1/runs")" == 200 ]]
 [[ "$(m1_digest)" == "$m1_before" ]]
 python3 scripts/reference_examples.py --api "$api" --web "$web" --verify "$tmp/m1-runs.json"
-echo "Populated M1 upgraded in place. Version snapshots, results and same-key replay preserved."
+[[ "$(m2_digest)" == "$m2_before" ]]
+python3 - "$api" "$web" "$tmp/recovered.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+from scripts.distributed_examples import ROUTE, await_run
+from scripts.reference_examples import http
+
+api, web, saved = sys.argv[1:]
+legacy_id = "4d2872fe-ca51-416a-8360-0b66ca18c000"
+active_id = "4d2872fe-ca51-416a-8360-0b66ca18c001"
+legacy = http(api, f"{ROUTE}/{legacy_id}")
+assert all([a["status"] for a in t["attempts"]] == ["succeeded"] for t in legacy["tasks"])
+assert all(t["attempts"][0]["execution_deadline"] is None for t in legacy["tasks"])
+for key, run_id in (("smoke-m2-terminal", legacy_id), ("smoke-m2-active", active_id)):
+    replay = http(api, ROUTE, {"version_id": legacy["version_id"]}, key)
+    assert replay["id"] == run_id
+recovered = await_run(api, active_id)
+assert recovered["status"] == "succeeded"
+left = recovered["tasks"][1]
+old, new = left["attempts"]
+assert old["status"] == "worker_lost" and new["status"] == "succeeded"
+assert old["execution_deadline"] is None and new["execution_deadline"] is not None
+assert old["worker_id"] != new["worker_id"]
+assert recovered["tasks"][3]["output"] == {"left": 3, "right": 7}
+assert http(web + "/api", f"{ROUTE}/{active_id}") == recovered
+Path(saved).write_text(json.dumps([legacy, recovered]))
+print("Populated M2 upgraded in place; same-key replay, historical attempts and recovered ownership verified.")
+PY
+echo "Populated M1 version snapshots, results and same-key replay preserved."
 ready='{"status":"ready","dependencies":{"postgres":"up","redis":"up"}}'
 alive='{"status":"alive"}'
 expect_http "$api/healthz" 200 "$alive"
-expect_http "$api/version" 200 '{"service":"nexus-control-plane","version":"0.3.0","milestone":"M2"}'
+expect_http "$api/version" 200 '{"service":"nexus-control-plane","version":"0.4.0","milestone":"M3"}'
 expect_http "$api/readyz" 200 "$ready"
 expect_http "$web/api/readyz" 200 "$ready"
 curl --noproxy '*' --max-time 3 -fsS "$web/" -o "$tmp/index.html"
@@ -181,15 +226,18 @@ if grep -Fq -f "$tmp/credentials" "$tmp/runtime.log"; then
   echo "A disposable credential appeared in runtime logs" >&2
   exit 1
 fi
+[[ "$(curl --noproxy '*' --max-time 3 -sS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data '{}' "$web/api/v1/distributed-runs/4d2872fe-ca51-416a-8360-0b66ca18c001/cancel")" == 404 ]]
+python3 -m scripts.recovery_examples --api "$api" --web "$web"
 [[ "$(redis SET nexus:smoke durable)" == "OK" ]]
 "${compose[@]}" down --timeout 10
 "${compose[@]}" up --detach --wait --wait-timeout 90
-[[ "$(sql 'SELECT version_num FROM alembic_version')" == 0003_distributed ]]
+[[ "$(sql 'SELECT version_num FROM alembic_version')" == 0004_attempts ]]
 [[ "$(sql 'SELECT value FROM smoke_marker')" == durable ]]
 [[ "$(redis GET nexus:smoke)" == durable ]]
 expect_http "$web/api/readyz" 200 "$ready"
 python3 scripts/reference_examples.py --api "$api" --web "$web" --verify "$tmp/runs.json"
 python3 scripts/reference_examples.py --api "$api" --web "$web" --verify "$tmp/m1-runs.json"
 python3 -m scripts.distributed_examples --api "$api" --web "$web" --verify "$tmp/distributed.json"
-echo "Migration revision, storage markers and both run histories survived container recreation."
+python3 -m scripts.distributed_examples --api "$api" --web "$web" --verify "$tmp/recovered.json"
+echo "Migration revision, storage markers, run histories and recovery attempts survived container recreation."
 echo "Compose smoke passed."

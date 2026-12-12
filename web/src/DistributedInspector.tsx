@@ -53,18 +53,44 @@ export function DistributedInspector() {
                 <>
                   <p role="status">Run <span className={run.status}>{run.status}</span></p>
                   <p>Version <code>{run.version_id}</code></p>
-                  <Times values={[["Queued", run.created_at], ["Started", run.started_at], ["Finished", run.finished_at]]} />
+                  <Times values={[["Queued", run.created_at], ["Started", run.started_at], [run.cancelled_at ? "Cancelled" : "Finished", run.finished_at]]} />
                   <ol className="task-order" aria-label="Distributed task results">
                     {run.tasks.map((task) => (
                       <li key={task.task_id}>
-                        <strong>{task.task_id}</strong> <span className={task.status}>{task.status}</span>
+                        <strong>{task.task_id}</strong> <span className={task.status}>{task.status === "retry_wait" ? "Waiting to retry" : task.status}</span>
                         <Prerequisites dependencies={task.depends_on} />
                         {task.worker_id && <p>Worker <code>{task.worker_id}</code></p>}
                         {task.error_code && <code>{task.error_code}</code>}
+                        {task.next_eligible_at && (
+                          <>
+                            <p>Retry reason <code>{task.attempts.at(-1)?.error_code}</code></p>
+                            <p>Next retry <LocalTime stamp={task.next_eligible_at} /></p>
+                          </>
+                        )}
+                        {task.attempt_count > 0 && (
+                          <details className="task-details">
+                            <summary>Attempts ({task.attempt_count})</summary>
+                            <ol className="attempt-history" aria-label={`${task.task_id} attempt history`}>
+                              {task.attempts.map((attempt) => (
+                                <li key={attempt.number}>
+                                  <strong>Attempt {attempt.number}</strong>{" "}
+                                  <span className={attempt.status}>{attempt.status.replaceAll("_", " ")}</span>
+                                  <p>Worker <code>{attempt.worker_id}</code></p>
+                                  {attempt.error_code && <code>{attempt.error_code}</code>}
+                                  <Times values={[
+                                    ["Started", attempt.started_at], ["Heartbeat", attempt.heartbeat_at],
+                                    ["Lease expiry", attempt.lease_expires_at], ["Execution deadline", attempt.execution_deadline],
+                                    ["Finished", attempt.finished_at], ["Retry eligible", attempt.retry_at],
+                                  ]} />
+                                </li>
+                              ))}
+                            </ol>
+                          </details>
+                        )}
                         {(task.ready_at || task.finished_at) && (
                           <details className="task-details">
                             <summary>Task timing</summary>
-                            <Times values={[["Ready", task.ready_at], ["Started", task.started_at], ["Deadline", task.claim_deadline], ["Finished", task.finished_at]]} />
+                            <Times values={[["Ready", task.ready_at], ["Started", task.started_at], ["Last lease expiry", task.claim_deadline], ["Finished", task.finished_at]]} />
                           </details>
                         )}
                         {task.status === "succeeded" && (

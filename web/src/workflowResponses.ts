@@ -138,8 +138,9 @@ export function runDetail(data: unknown): Run & { tasks: TaskResult[] } {
   return { ...run, tasks };
 }
 
-type DistributedStatus = "queued" | "running" | "succeeded" | "failed";
-type DistributedTaskStatus = "pending" | "ready" | "running" | "succeeded" | "failed" | "skipped";
+type DistributedStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+type DistributedTaskStatus = "pending" | "ready" | "running" | "retry_wait" | "succeeded" | "failed" | "skipped" | "cancelled";
+type AttemptStatus = "running" | "succeeded" | "failed" | "worker_lost" | "execution_timeout" | "cancelled";
 
 interface DistributedRun {
   id: string;
@@ -148,6 +149,20 @@ interface DistributedRun {
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
+  cancelled_at: string | null;
+}
+
+interface Attempt {
+  number: number;
+  worker_id: string;
+  status: AttemptStatus;
+  started_at: string;
+  heartbeat_at: string | null;
+  lease_expires_at: string;
+  execution_deadline: string | null;
+  finished_at: string | null;
+  retry_at: string | null;
+  error_code: string | null;
 }
 
 interface DistributedTask {
@@ -159,6 +174,9 @@ interface DistributedTask {
   started_at: string | null;
   finished_at: string | null;
   claim_deadline: string | null;
+  next_eligible_at: string | null;
+  attempt_count: number;
+  attempts: Attempt[];
   error_code: string | null;
   output: unknown;
 }
@@ -174,11 +192,40 @@ function optionalTimestamp(value: unknown): string | null {
 function distributedSummary(value: unknown): DistributedRun {
   const run = object(value);
   const { status } = run;
-  if (status !== "queued" && status !== "running" && status !== "succeeded" && status !== "failed") invalid();
+  if (status !== "queued" && status !== "running" && status !== "succeeded" && status !== "failed" && status !== "cancelled") invalid();
   return {
     id: text(run.id, uuid), version_id: text(run.version_id, uuid), status,
     created_at: timestamp(run.created_at), started_at: optionalTimestamp(run.started_at),
-    finished_at: optionalTimestamp(run.finished_at),
+    finished_at: optionalTimestamp(run.finished_at), cancelled_at: optionalTimestamp(run.cancelled_at ?? null),
+  };
+}
+
+function attempt(value: unknown, index: number): Attempt {
+  const entry = object(value);
+  const { status, error_code } = entry;
+  if (entry.number !== index + 1) invalid();
+  switch (status) {
+    case "running":
+    case "succeeded":
+      if (error_code !== null) invalid();
+      break;
+    case "failed":
+      if (error_code !== "synthetic_failure" && error_code !== "result_limit") invalid();
+      break;
+    case "worker_lost":
+    case "execution_timeout":
+    case "cancelled":
+      if (error_code !== status) invalid();
+      break;
+    default:
+      invalid();
+  }
+  return {
+    number: entry.number, status, worker_id: text(entry.worker_id, uuid),
+    error_code: typeof error_code === "string" ? error_code : null,
+    started_at: timestamp(entry.started_at), heartbeat_at: optionalTimestamp(entry.heartbeat_at),
+    lease_expires_at: timestamp(entry.lease_expires_at), execution_deadline: optionalTimestamp(entry.execution_deadline),
+    finished_at: optionalTimestamp(entry.finished_at), retry_at: optionalTimestamp(entry.retry_at),
   };
 }
 
@@ -194,27 +241,39 @@ export function distributedDetail(data: unknown): DistributedRun & { tasks: Dist
     switch (status) {
       case "pending":
       case "ready":
+      case "retry_wait":
       case "running":
       case "succeeded":
         if (error_code !== null) invalid();
         break;
       case "failed":
-        if (error_code !== "synthetic_failure" && error_code !== "result_limit" && error_code !== "worker_lost") invalid();
+        if (error_code !== "synthetic_failure" && error_code !== "result_limit" &&
+          error_code !== "worker_lost" && error_code !== "execution_timeout") invalid();
         break;
       case "skipped":
         if (error_code !== "dependency_failed") invalid();
         break;
+      case "cancelled":
+        if (error_code !== "cancelled") invalid();
+        break;
       default:
         invalid();
     }
-    const owned = status === "running" || status === "succeeded" || status === "failed";
-    if (owned !== (task.worker_id !== null) || (status !== "succeeded" && task.output !== null)) invalid();
+    const attempts = task.attempts === undefined ? [] : array(task.attempts, 5).map(attempt);
+    const next = optionalTimestamp(task.next_eligible_at ?? null);
+    const latest = attempts.at(-1);
+    if (
+      (task.attempt_count !== undefined && task.attempt_count !== attempts.length) ||
+      (latest && latest.worker_id !== task.worker_id) ||
+      (status === "retry_wait") !== (next !== null) ||
+      (status !== "succeeded" && task.output !== null)
+    ) invalid();
     return {
       task_id: text(task.task_id, identifier), status, depends_on: dependencies(task.depends_on),
       worker_id: task.worker_id === null ? null : text(task.worker_id, uuid), error_code,
       ready_at: optionalTimestamp(task.ready_at), started_at: optionalTimestamp(task.started_at),
       finished_at: optionalTimestamp(task.finished_at), claim_deadline: optionalTimestamp(task.claim_deadline),
-      output: task.output,
+      next_eligible_at: next, attempt_count: attempts.length, attempts, output: task.output,
     };
   });
   if (!tasks.length) invalid();

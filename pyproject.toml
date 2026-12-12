@@ -1,7 +1,7 @@
 [project]
 name = "nexus-control-plane"
-version = "0.3.0"
-description = "NEXUS M2 control plane"
+version = "0.4.0"
+description = "NEXUS M3 control plane"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic>=1.18,<2",
@@ -36,4 +36,4 @@ select = ["E4", "E7", "E9", "F", "I", "UP", "B", "ASYNC"]
 strict = true
 plugins = ["pydantic.mypy"]
 mypy_path = "backend"
-files = ["backend", "tests", "migrations", "scripts/init_env.py", "scripts/check_compose.py", "scripts/reference_examples.py", "scripts/distributed_examples.py"]
+files = ["backend", "tests", "migrations", "scripts/init_env.py", "scripts/check_compose.py", "scripts/reference_examples.py", "scripts/distributed_examples.py", "scripts/recovery_examples.py"]

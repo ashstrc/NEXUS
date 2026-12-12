@@ -1,49 +1,48 @@
 # Distributed execution API v1
 
-M2 adds a durable execution mode for the same immutable workflow versions and pure handlers documented for M1. Use synthetic definitions, outputs, and idempotency keys. [Workflow contract](workflows-v1.md)
+Distributed runs reference the same immutable workflow versions and pure handlers as the M1 synchronous API. Use synthetic definitions, outputs and idempotency keys. [Workflow contract](workflows-v1.md)
 
 ## Endpoints
 
-Use `http://127.0.0.1:8766` for direct API access. The dashboard on port 3001 exposes only GET/HEAD for these paths under `/api/v1`.
+Use `http://127.0.0.1:8766` for direct API access. The dashboard on port 3001 proxies the two explicitly allowed read routes under `/api/v1`. Mutations use the direct API with strict JSON, local Host and same-origin checks.
 
 | Request | Result |
 | --- | --- |
-| `POST /v1/distributed-runs` | **202** on admission. The body is exactly `{"version_id":"<version UUID>"}` with an `Idempotency-Key` header. The response is run metadata and a relative `Location`. |
-| `GET /v1/distributed-runs` | **200** with `items` and `next_cursor`, ordered by ascending run UUID. Default `limit=20`, range 1–50. Continue with `?limit=20&cursor=<next_cursor>`. |
-| `GET /v1/distributed-runs/{run_id}` | **200** with metadata and all tasks in topological position order, limited to 64. The response reads one consistent PostgreSQL snapshot. |
+| `POST /v1/distributed-runs` | **202** for admission with metadata and a relative `Location`. Requires `Idempotency-Key` and a body with `version_id` and optional `policy`. |
+| `GET /v1/distributed-runs` | **200** with `items` and `next_cursor`, ordered by ascending run UUID. Default limit 20, range 1–50. Continue with `?limit=20&cursor=<next_cursor>`. |
+| `GET /v1/distributed-runs/{run_id}` | **200** with metadata and up to 64 position-ordered tasks, each with up to 5 number-ordered attempts. The complete detail reads one consistent PostgreSQL snapshot. |
+| `POST /v1/distributed-runs/{run_id}/cancel` | Send the empty JSON object `{}`. **200** with metadata for a newly cancelled run or its idempotent replay. **409** with `run_terminal` if completed task outcomes already determine success or failure. |
 
-Metadata contains `id`, `version_id`, `status`, `created_at`, `started_at` and `finished_at`. The last two timestamps are null until their transitions. Each task has `position`, `task_id`, `depends_on`, `status`, `worker_id`, `claim_deadline`, `ready_at`, `started_at`, `finished_at`, `output` and `error_code`. Worker UUID and claim deadline become available at claim and remain in history. Timestamps are UTC ISO 8601. A JSON null output can be a successful result. Status distinguishes it from absent output. Claim tokens and idempotency keys are private to the database.
+The existing submission form `{"version_id":"<UUID>"}` selects the default policy. To override defaults, supply a strict object with any of these fields.
 
-The same key and normalized UUID return **200** with the current metadata of the original run. Keys follow the M1 length and character rules, with a separate namespace for distributed runs. A different UUID using an already committed distributed key returns **409** with `idempotency_conflict`. If submission loses its response, replay the original body and key. A distinct key creates a new distributed run. An invalid or rolled-back submission leaves its key unused.
+| Policy field | Default | Bounds and behavior |
+| --- | --- | --- |
+| `max_attempts` | 3 | Integer 1–5 per task, including its first attempt. |
+| `attempt_timeout_seconds` | 60 | Integer 1–120 per attempt. The absolute deadline is fixed at claim. |
+| `retry_synthetic_failure` | false | Boolean opt-in for retrying the deterministic `fail` handler in synthetic tests. This handler fails each attempt. |
 
-The queue can hold 128 active distributed runs with up to 64 tasks each. Full admission returns **429** with `queue_full`. Replays of admitted runs still work at capacity. Retry a rejected admission using the same key after progress. A missing version or run returns **404** with `not_found`. Invalid requests follow M1's strict JSON, size, Host and same-origin checks. Storage failures and operation deadlines return **503** with `storage_unavailable`. Errors use `{"error":"<code>"}` without request data.
+Policies use normalized defaults. Same key, version and normalized policy return **200** with current metadata. Any differing version or policy for that key returns **409** with `idempotency_conflict`. Existing M2 keys replay with the default policy. M1 continues to use its own key namespace. After a lost response replay the original key and body. Failed validation and rolled-back submissions leave the key unused. The 128-active-run cap returns **429** with `queue_full`. Replays continue to work at capacity. Missing resources return **404** with `not_found`. Invalid policy or cancel bodies return **422** with `invalid_run_request` or `invalid_cancellation_request`. Storage operation failures return **503** with `storage_unavailable`.
 
-## State transitions
+Run metadata retains `id`, `version_id`, `status`, `created_at`, `started_at` and `finished_at`, and adds the normalized `policy` and `cancelled_at`. `started_at` stays null if cancelled before a claim. Run states add `cancelled` to `queued`, `running`, `succeeded` and `failed`.
 
-| Record | Allowed transitions |
-| --- | --- |
-| Run | `queued` on admission. `running` at the first claim. `succeeded` when all tasks succeed, or `failed` when every task is terminal and at least one task failed. |
-| Task | `pending` on admission. The scheduler marks it `ready` when every direct dependency succeeded, or `skipped` with `dependency_failed` if a prerequisite failed or was skipped. |
-| Claimed task | `ready → running` on claim. `running → succeeded` on a valid result or `running → failed` on a handler error or expired ownership. Handler errors are `synthetic_failure` and `result_limit`. The scheduler records expiry as `worker_lost`. |
+Tasks retain their legacy fields. `worker_id`, `started_at` and `claim_deadline` now describe the most recent attempt. `claim_deadline` is the ownership lease expiry. Task details add `attempt_count`, `next_eligible_at` and `attempts`. History lists `number`, `worker_id`, `status`, `started_at`, `heartbeat_at`, `lease_expires_at`, `execution_deadline`, `finished_at`, `retry_at` and `error_code`. Historical M2 attempts have null execution deadline and heartbeat. Lease tokens and idempotency keys are private. All timestamps are UTC ISO 8601. JSON null can be a successful output. Use the task status to distinguish it from an absent output.
 
-Terminal records leave scheduling and cannot be changed by normal API, scheduler or worker operations. Independent branches can complete after a peer has failed. Positions describe dependencies and ordering of displayed records. Execution of eligible tasks can overlap and their completion order depends on worker progress.
+## Recovery and terminal states
 
-Worker ownership lasts 30 seconds by the PostgreSQL clock. Completion must match owner and token and pass the unexpired predicate while holding the run lock. If the worker dies or loses database access, expiry can fail a task whose result never committed. The scheduler does not reassign an expired claim. Network failure at commit can leave the result uncertain until durable state is read. This model gives fenced committed outcomes and no exactly-once computation guarantee.
+Each attempt can end as `succeeded`, `failed`, `worker_lost`, `execution_timeout` or `cancelled`. The scheduler retries worker loss and execution timeout while the task has budget. The default handler errors `synthetic_failure` and `result_limit` are permanent. The policy above can additionally retry `synthetic_failure`. Backoff is 1, 2, 4 and 8 seconds after attempts 1–4. During `retry_wait`, dependents of the same task remain gated. The next attempt obtains a new token and resets the deadline. A terminal failure causes downstream skips, and independent branches can finish. The run completes after all tasks reach terminal states. Cancellation fences active attempts and labels all remaining work `cancelled`, retaining previous task outputs.
+
+Clients that validate status enums should accept task states `retry_wait` and `cancelled`, run state `cancelled`, and terminal codes `execution_timeout` and `cancelled`. M3 permits recomputation after a lost claim within the attempt cap. [Transactions, lease clocks and upgrade](adr/0003-recovery.md)
 
 ## Reproduce
 
-From the repository root, start the local stack and run:
+From the repository root after starting the local stack:
 
 ```bash
 python3 -m scripts.distributed_examples --web http://127.0.0.1:3001
+python3 -m scripts.recovery_examples --web http://127.0.0.1:3001
+bash scripts/test_postgres.sh -s -k process_level_recovery_and_cooperative_stop
 ```
 
-The two synthetic diamonds print actual run IDs, task states, and worker UUIDs. The successful join outputs `{"left":3,"right":7}`. In the failed run, `left` reports `synthetic_failure`, `right` still outputs `7`, and `join` is skipped. The script replays each submission and verifies terminal readback from both the API and dashboard proxy. Each example is small, so a single worker may finish several tasks before a peer claims one.
+The first command runs the successful and permanently failing diamonds and prints worker UUIDs. The second observes a persisted retry deadline, confirms the dependent is still pending, and cancels the run twice to verify replay. The process harness kills a worker after its heartbeat, restarts the scheduler, and uses the real ten-second lease and one-second backoff. A different worker completes attempt 2. The test resubmits the original fence and checks that history and the replacement result stay intact. The timeout and cancellation cases use cooperative, test-only barriers. Other integration cases advance timestamps in disposable storage to exercise races and exact backoff without sleeping.
 
-```bash
-bash scripts/test_postgres.sh -s -k 'two_worker_processes'
-```
-
-This test blocks two test subprocesses inside the worker execution path after they claim the independent roots. Before releasing either barrier, it checks both distinct OS process IDs, both persisted worker UUIDs, and the unclaimed join. One case drains a worker on SIGTERM and restarts the scheduler. The other kills a worker and advances its persisted deadline in the disposable test database to exercise expiry without a 30-second test sleep. The harness is excluded from the production image. These are coordination checks with controlled overlap.
-
-Use `--save /tmp/nexus-runs.json` on the example command to save terminal responses. Stop with `docker compose down` to keep the volumes, restart with `docker compose up --detach --wait`, and use `--verify /tmp/nexus-runs.json` to check persistence. Use `docker compose up --detach --wait --scale worker=1` for one worker or `--scale worker=2` to restore the default.
+Compose defaults to two worker replicas. Use `docker compose up --detach --wait --scale worker=1` for one worker. Use `--save /tmp/nexus-runs.json` and `--verify /tmp/nexus-runs.json` with the distributed examples to check durability across `docker compose down` and restart with the same volumes.

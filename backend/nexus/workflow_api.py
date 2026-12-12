@@ -78,11 +78,16 @@ async def request_graph(request: Request) -> Graph:
         raise ContractError("invalid_definition") from None
 
 
-async def run_request(request: Request) -> tuple[UUID, str]:
-    value = await request_json(request)
+def idempotency_key(request: Request) -> str:
     key = single_header(request, "idempotency-key")
     if not key or not IDEMPOTENCY_KEY.fullmatch(key):
         raise ContractError("invalid_idempotency_key", 400)
+    return key
+
+
+async def run_request(request: Request) -> tuple[UUID, str]:
+    value = await request_json(request)
+    key = idempotency_key(request)
     try:
         body = RunRequest.model_validate(value)
     except ValidationError:
