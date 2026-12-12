@@ -3,7 +3,7 @@ Local-first workflow execution engine
 
 ## Status
 
-**M1 reference DAG execution.** Define immutable workflows, execute bounded synthetic tasks sequentially, and inspect durable PostgreSQL results in the local dashboard. Durable scheduling and distributed workers are planned for M2.
+**M2 distributed execution.** Submit immutable synthetic DAGs to a durable PostgreSQL queue, run eligible tasks in separate worker processes, and inspect their states and owners. The M1 synchronous reference executor remains available.
 
 ```mermaid
 flowchart LR
@@ -12,8 +12,12 @@ flowchart LR
     Web -->|"/api/readyz and /api/v1 reads"| API
     subgraph Data["Private data network"]
         DB[("PostgreSQL · authoritative state")]
-        Redis[("Redis · future notifications")]
+        Redis[("Redis · wake-up hints")]
         Migration["One-shot Alembic migration"] --> DB
+        Scheduler["Scheduler"] --> DB
+        Workers["Worker processes"] --> DB
+        Scheduler <--> Redis
+        Workers <--> Redis
     end
     API -->|"Versions, runs, readiness"| DB
     API -->|"PING"| Redis
@@ -63,6 +67,14 @@ python3 scripts/reference_examples.py --web http://127.0.0.1:3001
 
 Two versions run in the same order, `source, left, right, join`. Version 1 succeeds and `join` outputs `{"left":3,"right":7}`. Version 2 shows `left` failed, `right` succeeded, and `join` skipped. Open the dashboard and select the printed workflow and run IDs. Restarting the containers with the same volumes retains the versions and run results. [API paths, limits and retry behavior](docs/workflows-v1.md)
 
+Run the same diamonds with distributed workers:
+
+```bash
+python3 -m scripts.distributed_examples --web http://127.0.0.1:3001
+```
+
+Compose starts one scheduler and two worker replicas by default. Use `--scale worker=1` with `docker compose up --detach --wait` for one worker. For an M1 upgrade, keep the existing project, `.env` and volumes. Build the new images and run the same Compose startup command. Alembic adds the M2 tables before the scheduler or workers start. [Distributed API, example output and process-level verification](docs/distributed-v1.md)
+
 ## Tests
 
 ```bash
@@ -89,7 +101,7 @@ NEXUS is for one operator on a trusted local Docker host. Only the API and dashb
 | M0 | Local engineering foundation |
 | M1 | Immutable workflow versions, validation, reference execution and durable history |
 | M2 | Durable scheduling and distributed workers |
-| M3 | Retries, leases and fencing, timeouts, cancellation and crash recovery |
+| M3 | Retries, renewable ownership, timeouts, cancellation and broader crash recovery |
 | M4 | Visual workflow builder and monitoring |
 | M5 | Scheduled workflows and operator and version management |
 | M6 | Reliability experiments and TraceForce integration |

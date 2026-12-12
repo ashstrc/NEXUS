@@ -1,7 +1,7 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
-const readRoute = /^\/api\/(?:readyz|v1\/(?:workflows(?:\/[0-9a-f-]{36}(?:\/versions(?:\/[0-9]{1,10})?)?)?|runs(?:\/[0-9a-f-]{36})?))(?:\?.*)?$/;
+const readRoute = /^\/api\/(?:readyz|v1\/(?:workflows(?:\/[0-9a-f-]{36}(?:\/versions(?:\/[0-9]{1,10})?)?)?|(?:runs|distributed-runs)(?:\/[0-9a-f-]{36})?))(?:\?.*)?$/;
 
 export default defineConfig({
   plugins: [

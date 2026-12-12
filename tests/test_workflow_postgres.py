@@ -2,13 +2,11 @@
 
 import asyncio
 import os
-from collections.abc import AsyncIterator
 from typing import Any
 from uuid import UUID, uuid4
 
 import asyncpg
 import pytest
-import pytest_asyncio
 from httpx2 import ASGITransport, AsyncClient, Response
 from nexus.config import Settings
 from nexus.main import create_app
@@ -23,35 +21,6 @@ pytestmark = [
         reason="requires disposable PostgreSQL; run bash scripts/test_postgres.sh",
     ),
 ]
-
-
-@pytest.fixture
-def db_settings() -> Settings:
-    return Settings()
-
-
-@pytest_asyncio.fixture
-async def sql(db_settings: Settings) -> AsyncIterator[asyncpg.Connection]:
-    connection = await asyncpg.connect(
-        host=db_settings.postgres_host,
-        port=db_settings.postgres_port,
-        user="nexus",
-        database="nexus",
-        password=db_settings.postgres_password.get_secret_value(),
-    )
-    try:
-        yield connection
-    finally:
-        await connection.close()
-
-
-@pytest_asyncio.fixture
-async def client(db_settings: Settings) -> AsyncIterator[AsyncClient]:
-    async with AsyncClient(
-        transport=ASGITransport(app=create_app(db_settings)),
-        base_url="http://127.0.0.1",
-    ) as api:
-        yield api
 
 
 def sample(*tasks: dict[str, Any]) -> dict[str, Any]:
@@ -80,7 +49,7 @@ async def test_fresh_database_and_end_to_end_run_after_api_restart(
 ) -> None:
     assert (
         await sql.fetchval("SELECT version_num FROM alembic_version")
-        == "0002_workflows"
+        == "0003_distributed"
     )
     definition = sample(
         task("join", "right", "left", type="collect", task_ids=["left", "right"]),

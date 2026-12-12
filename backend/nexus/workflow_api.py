@@ -2,6 +2,7 @@
 
 import re
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Path, Query, Request, Response
 from pydantic import Field, JsonValue, ValidationError
@@ -77,6 +78,18 @@ async def request_graph(request: Request) -> Graph:
         raise ContractError("invalid_definition") from None
 
 
+async def run_request(request: Request) -> tuple[UUID, str]:
+    value = await request_json(request)
+    key = single_header(request, "idempotency-key")
+    if not key or not IDEMPOTENCY_KEY.fullmatch(key):
+        raise ContractError("invalid_idempotency_key", 400)
+    try:
+        body = RunRequest.model_validate(value)
+    except ValidationError:
+        raise ContractError("invalid_run_request") from None
+    return parse_uuid(body.version_id), key
+
+
 def create_router(store: WorkflowStore) -> APIRouter:
     router = APIRouter(prefix="/v1")
 
@@ -122,15 +135,8 @@ def create_router(store: WorkflowStore) -> APIRouter:
 
     @router.post("/runs", status_code=201)
     async def submit_run(request: Request, response: Response) -> Item:
-        value = await request_json(request)
-        key = single_header(request, "idempotency-key")
-        if not key or not IDEMPOTENCY_KEY.fullmatch(key):
-            raise ContractError("invalid_idempotency_key", 400)
-        try:
-            body = RunRequest.model_validate(value)
-        except ValidationError:
-            raise ContractError("invalid_run_request") from None
-        result, created = await store.submit(parse_uuid(body.version_id), key)
+        version_id, key = await run_request(request)
+        result, created = await store.submit(version_id, key)
         response.status_code = 201 if created else 200
         response.headers["Location"] = f"/v1/runs/{result['id']}"
         return result
