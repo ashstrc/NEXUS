@@ -195,13 +195,18 @@ export function layout(tasks: { id: string; depends_on: string[] }[]): Map<strin
   return points;
 }
 
+function formatConstant(value: Json): string {
+  const formatted = JSON.stringify(value, null, 2);
+  return new TextEncoder().encode(formatted).length <= MAX_BODY ? formatted : JSON.stringify(value);
+}
+
 export function fromDefinition(definition: Definition): Draft {
   const points = layout(definition.tasks);
   return {
     name: definition.name,
     tasks: definition.tasks.map(({ id, depends_on, handler }) => ({
       key: id, id, kind: handler.type, parents: [...depends_on], point: points.get(id)!,
-      input: handler.type === "constant" ? JSON.stringify(handler.value, null, 2) :
+      input: handler.type === "constant" ? formatConstant(handler.value) :
         handler.type === "add" ? handler.values.join(", ") : "",
       collect: handler.type === "collect" ? [...handler.task_ids] : [],
     })),

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  addTask, connect, constantJson, diamond, disconnect, fromDefinition, layout, operands, removeTask, rename, serialize, updateTask,
+  addTask, connect, constantJson, diamond, disconnect, fromDefinition, layout, operands, removeTask, rename, serialize, updateTask, type Definition, type Json,
 } from "./graphDraft";
 
 describe("workflow drafts", () => {
@@ -11,6 +11,17 @@ describe("workflow drafts", () => {
     expect(serialize(updateTask(clone, "source", { point: { x: 12, y: -190 } }))).toEqual(saved);
     expect(layout(saved.tasks)).toEqual(layout([...saved.tasks].reverse()));
     expect(layout(saved.tasks).get("join")).toEqual({ x: 492, y: 0 });
+  });
+
+  it("opens a bounded persisted constant even when pretty printing exceeds the editor size limit", () => {
+    let value: Json = Array.from({ length: 25 }, () => Array<number>(128).fill(0));
+    for (let depth = 0; depth < 15; depth++) value = [value];
+    const saved: Definition = {
+      schema_version: 1, name: "old-workflow",
+      tasks: [{ id: "value", depends_on: [], handler: { type: "constant", value } }],
+    };
+    expect(JSON.stringify(value, null, 2).length).toBeGreaterThan(65536);
+    expect(serialize(fromDefinition(saved))).toEqual(saved);
   });
 
   it("renames a referenced output without changing node identity or the source snapshot", () => {
