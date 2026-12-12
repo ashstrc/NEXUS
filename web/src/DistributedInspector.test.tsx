@@ -92,3 +92,42 @@ it("aborts an outstanding detail fetch on unmount", async () => {
   view.unmount();
   expect(signal?.aborted).toBe(true);
 });
+
+it("polls durable retry history and freezes the cancelled view", async () => {
+  vi.useFakeTimers();
+  const attempt = {
+    number: 1, status: "worker_lost", error_code: "worker_lost", worker_id: worker,
+    started_at: now, heartbeat_at: now, lease_expires_at: now, execution_deadline: now,
+    finished_at: now, retry_at: now,
+  };
+  let calls = 0;
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    if (path === list) return Response.json(one);
+    calls++;
+    return Response.json(calls === 1 ? {
+      ...entry, tasks: [
+        { ...firstTask, status: "retry_wait", next_eligible_at: now, attempt_count: 1, attempts: [attempt] },
+        secondTask,
+      ],
+    } : {
+      ...entry, status: "cancelled", finished_at: now, cancelled_at: now, tasks: [
+        { ...firstTask, status: "cancelled", error_code: "cancelled", finished_at: now, attempt_count: 1, attempts: [attempt] },
+        { ...secondTask, status: "cancelled", error_code: "cancelled", finished_at: now, attempt_count: 0, attempts: [] },
+      ],
+    });
+  }));
+  await act(async () => { render(<DistributedInspector />); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: new RegExp(runId) })); });
+  const results = within(screen.getByRole("list", { name: "Distributed task results" }));
+  expect(results.getByText("Waiting to retry")).toBeTruthy();
+  expect(results.getByText(/Next retry/)).toBeTruthy();
+  expect(results.getByText("Attempts (1)")).toBeTruthy();
+  const history = within(results.getByLabelText("root attempt history"));
+  expect(history.getByText("worker_lost")).toBeTruthy();
+  expect(history.getByText(worker)).toBeTruthy();
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(screen.getByRole("status").textContent).toBe("Run cancelled");
+  expect(results.queryByText(/Next retry/)).toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+  expect(calls).toBe(2);
+});

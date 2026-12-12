@@ -1,31 +1,31 @@
 """Durable queue, claims and reconciliation on PostgreSQL."""
 
 import json
-from dataclasses import dataclass
 from uuid import UUID, uuid4
 
 import asyncpg
+from pydantic import JsonValue
 
+from nexus import attempts
+from nexus.attempts import Claim as Claim
+from nexus.retry_policy import LEASE_SECONDS, MAX_ATTEMPTS, RetryPolicy
 from nexus.workflow import MAX_TASKS, ContractError, Definition, build_graph
 from nexus.workflow_store import Item, WorkflowStore, item, page, required
 
 MAX_ACTIVE_RUNS = 128
 ADMISSION_LOCK = 640097202
-CLAIM_SECONDS = 30
 RECONCILE_BATCH = 16
 TERMINAL = {"succeeded", "failed", "skipped"}
-RUN_FIELDS = "id, version_id, status, created_at, started_at, finished_at"
+POLICY_FIELDS = ("max_attempts", "attempt_timeout_seconds", "retry_synthetic_failure")
+RUN_FIELDS = (
+    "id, version_id, status, created_at, started_at, finished_at, cancelled_at, "
+    + ", ".join(POLICY_FIELDS)
+)
 
 
-@dataclass(frozen=True)
-class Claim:
-    run_id: UUID
-    task_id: str
-    position: int
-    worker_id: UUID
-    token: UUID
-    definition: str
-    outputs: dict[str, str]
+def run_item(run: Item) -> Item:
+    policy = {field: run.pop(field) for field in POLICY_FIELDS}
+    return {**run, "policy": policy}
 
 
 def dependency_transitions(tasks: list[asyncpg.Record]) -> list[tuple[str, int]]:
@@ -51,7 +51,9 @@ class DistributedStore:
     def __init__(self, database: WorkflowStore) -> None:
         self.database = database
 
-    async def submit(self, version_id: UUID, key: str) -> tuple[Item, bool]:
+    async def submit(
+        self, version_id: UUID, key: str, policy: RetryPolicy
+    ) -> tuple[Item, bool]:
         async with (
             self.database.connection() as conn,
             conn.transaction(isolation="read_committed"),
@@ -64,9 +66,11 @@ class DistributedStore:
                 key,
             )
             if existing is not None:
-                if existing["version_id"] != version_id:
+                if existing["version_id"] != version_id or any(
+                    existing[name] != getattr(policy, name) for name in POLICY_FIELDS
+                ):
                     raise ContractError("idempotency_conflict", 409)
-                return item(existing), False
+                return run_item(item(existing)), False
             version = required(
                 await conn.fetchrow(
                     "SELECT definition FROM workflow_versions WHERE id = $1",
@@ -83,12 +87,16 @@ class DistributedStore:
             run = required(
                 await conn.fetchrow(
                     f"""
-                INSERT INTO distributed_runs (id, version_id, idempotency_key)
-                VALUES ($1, $2, $3) RETURNING {RUN_FIELDS}
+                INSERT INTO distributed_runs
+                    (id, version_id, idempotency_key, max_attempts, attempt_timeout_seconds, retry_synthetic_failure)
+                VALUES ($1, $2, $3, $4, $5, $6) RETURNING {RUN_FIELDS}
                 """,
                     run_id,
                     version_id,
                     key,
+                    policy.max_attempts,
+                    policy.attempt_timeout_seconds,
+                    policy.retry_synthetic_failure,
                 )
             )
             await conn.executemany(
@@ -101,7 +109,7 @@ class DistributedStore:
                     for position, task in enumerate(graph.ordered_tasks)
                 ],
             )
-            return item(run), True
+            return run_item(item(run)), True
 
     async def claim(self, worker_id: UUID) -> Claim | None:
         async with (
@@ -111,11 +119,11 @@ class DistributedStore:
             # All existing-run mutations lock the parent before any of its task rows.
             run = await conn.fetchrow(
                 """
-                SELECT id, version_id FROM distributed_runs r
+                SELECT id, version_id, max_attempts, attempt_timeout_seconds FROM distributed_runs r
                 WHERE status IN ('queued', 'running')
                     AND EXISTS (
                         SELECT 1 FROM distributed_tasks
-                        WHERE run_id = r.id AND status = 'ready'
+                        WHERE run_id = r.id AND status = 'ready' AND attempt_count < r.max_attempts
                     )
                 ORDER BY created_at, id LIMIT 1 FOR UPDATE OF r SKIP LOCKED
                 """
@@ -127,10 +135,11 @@ class DistributedStore:
             # earlier snapshot may already have lost its last ready task.
             task = await conn.fetchrow(
                 """
-                SELECT task_id, position, depends_on FROM distributed_tasks
-                WHERE run_id = $1 AND status = 'ready' ORDER BY position LIMIT 1
+                SELECT task_id, position, depends_on, attempt_count, ready_at FROM distributed_tasks
+                WHERE run_id = $1 AND status = 'ready' AND attempt_count < $2 ORDER BY position LIMIT 1
                 """,
                 run_id,
+                run["max_attempts"],
             )
             if task is None:
                 return None
@@ -155,20 +164,34 @@ class DistributedStore:
                 run_id,
             )
             token = uuid4()
-            # Set the deadline at the end of claim preparation using database time.
+            number = task["attempt_count"] + 1
+            timeout: int = run["attempt_timeout_seconds"]
+            # Prepare the immutable attempt before updating its task projection.
             await conn.execute(
                 """
-                UPDATE distributed_tasks
-                SET status = 'running', worker_id = $3, claim_token = $4,
-                    started_at = GREATEST(ready_at, clock_timestamp()),
-                    claim_deadline = GREATEST(ready_at, clock_timestamp()) + $5 * interval '1 second'
-                WHERE run_id = $1 AND position = $2 AND status = 'ready'
+                WITH stamp AS MATERIALIZED (SELECT GREATEST($7::timestamptz, clock_timestamp()) AS started),
+                claimed AS (
+                    INSERT INTO distributed_attempts
+                        (run_id, position, number, worker_id, claim_token, status,
+                         started_at, lease_expires_at, execution_deadline)
+                    SELECT $1, $2, $3, $4, $5, 'running', started,
+                        started + LEAST($6::int, $8::int) * interval '1 second',
+                        started + $8::int * interval '1 second' FROM stamp
+                    RETURNING started_at, lease_expires_at
+                )
+                UPDATE distributed_tasks SET status = 'running', worker_id = $4, claim_token = $5,
+                    started_at = claimed.started_at, claim_deadline = claimed.lease_expires_at,
+                    attempt_count = $3
+                FROM claimed WHERE run_id = $1 AND position = $2 AND status = 'ready'
                 """,
                 run_id,
                 task["position"],
+                number,
                 worker_id,
                 token,
-                CLAIM_SECONDS,
+                LEASE_SECONDS,
+                task["ready_at"],
+                timeout,
             )
             return Claim(
                 run_id,
@@ -178,7 +201,18 @@ class DistributedStore:
                 token,
                 definition,
                 {parent["task_id"]: parent["output"] for parent in parents},
+                number,
+                timeout,
             )
+
+    async def heartbeat(self, claim: Claim) -> bool:
+        async with (
+            self.database.connection() as conn,
+            conn.transaction(isolation="read_committed"),
+        ):
+            if not await self.lock_running(conn, claim.run_id):
+                return False
+            return await attempts.heartbeat(conn, claim)
 
     async def complete(
         self, claim: Claim, *, output: str | None, error: str | None
@@ -187,34 +221,83 @@ class DistributedStore:
             self.database.connection() as conn,
             conn.transaction(isolation="read_committed"),
         ):
-            await conn.fetchval(
-                "SELECT id FROM distributed_runs WHERE id = $1 FOR UPDATE", claim.run_id
-            )
-            changed = await conn.fetchval(
-                """
-                UPDATE distributed_tasks
-                SET status = $5, output = $6, error_code = $7,
-                    finished_at = GREATEST(started_at, clock_timestamp())
-                WHERE run_id = $1 AND position = $2 AND worker_id = $3
-                    AND claim_token = $4 AND status = 'running'
-                    AND claim_deadline > clock_timestamp()
-                RETURNING position
-                """,
-                claim.run_id,
-                claim.position,
-                claim.worker_id,
-                claim.token,
-                "succeeded" if error is None else "failed",
-                output,
-                error,
-            )
-            if changed is None:
+            if not await self.lock_running(conn, claim.run_id):
+                return False
+            if not await attempts.complete(conn, claim, output, error):
                 return False
             await conn.execute(
                 "UPDATE distributed_runs SET reconcile_at = clock_timestamp() WHERE id = $1",
                 claim.run_id,
             )
             return True
+
+    async def lock_running(self, conn: asyncpg.Connection, run_id: UUID) -> bool:
+        status: str | None = await conn.fetchval(
+            "SELECT status FROM distributed_runs WHERE id = $1 FOR UPDATE",
+            run_id,
+        )
+        return status == "running"
+
+    async def cancel(self, run_id: UUID) -> Item:
+        async with (
+            self.database.connection() as conn,
+            conn.transaction(isolation="read_committed"),
+        ):
+            run = required(
+                await conn.fetchrow(
+                    f"SELECT {RUN_FIELDS} FROM distributed_runs WHERE id = $1 FOR UPDATE",
+                    run_id,
+                )
+            )
+            if run["status"] == "cancelled":
+                return run_item(item(run))
+            if run["status"] in {"succeeded", "failed"} or not await conn.fetchval(
+                """
+                SELECT EXISTS (SELECT 1 FROM distributed_tasks WHERE run_id = $1
+                    AND status IN ('pending', 'ready', 'running', 'retry_wait'))
+                """,
+                run_id,
+            ):
+                raise ContractError("run_terminal", 409)
+            # Preserve committed results and timestamps. One instant describes the
+            # cancellation; round upward for a backward shift in the wall clock.
+            stamp = await conn.fetchval(
+                """
+                SELECT GREATEST(clock_timestamp(), $2::timestamptz, $3::timestamptz,
+                    max(started_at), max(finished_at)) FROM distributed_tasks WHERE run_id = $1
+                """,
+                run_id,
+                run["created_at"],
+                run["started_at"],
+            )
+            await conn.execute(
+                """
+                UPDATE distributed_attempts SET status = 'cancelled', error_code = 'cancelled', finished_at = $2
+                WHERE run_id = $1 AND status = 'running'
+                """,
+                run_id,
+                stamp,
+            )
+            await conn.execute(
+                """
+                UPDATE distributed_tasks SET status = 'cancelled', error_code = 'cancelled',
+                    finished_at = $2, next_eligible_at = NULL
+                WHERE run_id = $1 AND status IN ('pending', 'ready', 'running', 'retry_wait')
+                """,
+                run_id,
+                stamp,
+            )
+            cancelled = required(
+                await conn.fetchrow(
+                    f"""
+                UPDATE distributed_runs SET status = 'cancelled', finished_at = $2, cancelled_at = $2,
+                    reconcile_at = NULL WHERE id = $1 RETURNING {RUN_FIELDS}
+                """,
+                    run_id,
+                    stamp,
+                )
+            )
+            return run_item(item(cancelled))
 
     async def reconcile(self) -> UUID | None:
         """Reconcile a fair, bounded slice and return one broadcast hint if work opened."""
@@ -233,14 +316,16 @@ class DistributedStore:
             )
             for run in runs:
                 run_id: UUID = run["id"]
-                await conn.execute(
+                await attempts.expire(conn, run_id)
+                promoted = await conn.execute(
                     """
-                    UPDATE distributed_tasks SET status = 'failed', error_code = 'worker_lost',
-                        finished_at = GREATEST(started_at, clock_timestamp())
-                    WHERE run_id = $1 AND status = 'running' AND claim_deadline <= clock_timestamp()
+                    UPDATE distributed_tasks SET status = 'ready', next_eligible_at = NULL
+                    WHERE run_id = $1 AND status = 'retry_wait' AND next_eligible_at <= clock_timestamp()
                     """,
                     run_id,
                 )
+                if promoted != "UPDATE 0":
+                    hint = run_id
                 tasks = await conn.fetch(
                     """
                     SELECT task_id, position, depends_on, status FROM distributed_tasks
@@ -300,7 +385,9 @@ class DistributedStore:
                     cursor,
                     limit + 1,
                 )
-        return page(rows, limit, "id")
+        result = page(rows, limit, "id")
+        result["items"] = [run_item(item(row)) for row in rows[:limit]]
+        return result
 
     async def get_run(self, run_id: UUID) -> Item:
         async with (
@@ -316,20 +403,36 @@ class DistributedStore:
             tasks = await conn.fetch(
                 """
                 SELECT position, task_id, depends_on, status, worker_id, claim_deadline,
-                    ready_at, started_at, finished_at, output, error_code
+                    ready_at, started_at, finished_at, output, error_code, attempt_count, next_eligible_at
                 FROM distributed_tasks WHERE run_id = $1 ORDER BY position LIMIT $2
                 """,
                 run_id,
                 MAX_TASKS,
             )
+            history = await conn.fetch(
+                """
+                SELECT position, number, worker_id, status, started_at, heartbeat_at,
+                    lease_expires_at, execution_deadline, finished_at, retry_at, error_code
+                FROM distributed_attempts WHERE run_id = $1 ORDER BY position, number LIMIT $2
+                """,
+                run_id,
+                MAX_TASKS * MAX_ATTEMPTS,
+            )
+            by_position: dict[int, list[JsonValue]] = {}
+            for record in history:
+                entry = item(record)
+                position: int = record["position"]
+                del entry["position"]
+                by_position.setdefault(position, []).append(entry)
             return {
-                **item(run),
+                **run_item(item(run)),
                 "tasks": [
                     {
                         **item(task),
                         "output": json.loads(task["output"])
                         if task["output"] is not None
                         else None,
+                        "attempts": by_position.get(task["position"], []),
                     }
                     for task in tasks
                 ],

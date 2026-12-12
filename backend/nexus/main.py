@@ -1,4 +1,4 @@
-"""Local NEXUS M2 control plane."""
+"""Local NEXUS M3 control plane."""
 
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -17,7 +17,7 @@ from nexus.workflow import ContractError
 from nexus.workflow_api import create_router
 from nexus.workflow_store import WorkflowStore
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -79,6 +79,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/version")
     async def version(response: Response) -> dict[str, str]:
         response.headers["Cache-Control"] = "no-store"
-        return {"service": "nexus-control-plane", "version": VERSION, "milestone": "M2"}
+        return {"service": "nexus-control-plane", "version": VERSION, "milestone": "M3"}
 
     return app

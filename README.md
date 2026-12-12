@@ -3,7 +3,7 @@ Local-first workflow execution engine
 
 ## Status
 
-**M2 distributed execution.** Submit immutable synthetic DAGs to a durable PostgreSQL queue, run eligible tasks in separate worker processes, and inspect their states and owners. The M1 synchronous reference executor remains available.
+**M3 crash recovery.** Distributed workers use renewable leases and fenced attempts. PostgreSQL schedules bounded retries after worker loss or execution timeout. The local dashboard shows task and attempt history, and the API supports cancellation.
 
 ```mermaid
 flowchart LR
@@ -73,7 +73,9 @@ Run the same diamonds with distributed workers:
 python3 -m scripts.distributed_examples --web http://127.0.0.1:3001
 ```
 
-Compose starts one scheduler and two worker replicas by default. Use `--scale worker=1` with `docker compose up --detach --wait` for one worker. For an M1 upgrade, keep the existing project, `.env` and volumes. Build the new images and run the same Compose startup command. Alembic adds the M2 tables before the scheduler or workers start. [Distributed API, example output and process-level verification](docs/distributed-v1.md)
+Compose starts one scheduler and two worker replicas by default. Use `--scale worker=1` with `docker compose up --detach --wait` for one worker. For an M2 upgrade, run `docker compose down` with the existing configuration before switching to M3. Keep the same project name, `.env` and named volumes. Build the new images and start normally. Alembic imports legacy claim history before any M3 worker starts. [Distributed API, example output and process-level verification](docs/distributed-v1.md)
+
+Observe retry eligibility and cancel an active synthetic run with `python3 -m scripts.recovery_examples --web http://127.0.0.1:3001`. Reproduce a worker kill and recovery with `bash scripts/test_postgres.sh -s -k process_level_recovery_and_cooperative_stop`. [M3 state transitions and safe upgrade](docs/adr/0003-recovery.md)
 
 ## Tests
 

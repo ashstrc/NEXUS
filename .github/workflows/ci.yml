@@ -1,4 +1,4 @@
-name: M2 CI
+name: M3 CI
 
 on:
   pull_request:

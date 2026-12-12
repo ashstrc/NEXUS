@@ -48,3 +48,10 @@ async def client(db_settings: Settings) -> AsyncIterator[AsyncClient]:
         ) as api,
     ):
         yield api
+
+
+@pytest_asyncio.fixture
+async def isolated_queue(sql: asyncpg.Connection) -> None:
+    await sql.execute(
+        "TRUNCATE distributed_attempts, distributed_tasks, distributed_runs"
+    )

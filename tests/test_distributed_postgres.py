@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 import sys
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
@@ -12,7 +12,6 @@ from uuid import UUID, uuid4
 
 import asyncpg
 import pytest
-import pytest_asyncio
 from httpx2 import AsyncClient, Response
 from nexus import distributed_store
 from nexus.config import Settings
@@ -28,6 +27,7 @@ from tests.test_workflow_postgres import create, run, sample
 
 pytestmark = [
     pytest.mark.postgres,
+    pytest.mark.usefixtures("isolated_queue"),
     pytest.mark.asyncio,
     pytest.mark.skipif(
         os.getenv("NEXUS_TEST_POSTGRES") != "1",
@@ -37,28 +37,35 @@ pytestmark = [
 PATH = "/v1/distributed-runs"
 
 
-@pytest_asyncio.fixture(autouse=True)
-async def isolated_queue(sql: asyncpg.Connection) -> AsyncIterator[None]:
-    await sql.execute("TRUNCATE distributed_tasks, distributed_runs")
-    yield
-
-
 @pytest.fixture
 def store(db_settings: Settings) -> DistributedStore:
     return DistributedStore(WorkflowStore(db_settings))
 
 
-async def submit(client: AsyncClient, version: str, key: str | None = None) -> Response:
+async def submit(
+    client: AsyncClient,
+    version: str,
+    key: str | None = None,
+    *,
+    policy: dict[str, Any] | None = None,
+) -> Response:
+    body: dict[str, Any] = {"version_id": version}
+    if policy is not None:
+        body["policy"] = policy
     return await client.post(
         PATH,
-        json={"version_id": version},
+        json=body,
         headers={"Idempotency-Key": key or uuid4().hex},
     )
 
 
-async def enqueue(client: AsyncClient, *tasks: dict[str, Any]) -> tuple[UUID, str]:
+async def enqueue(
+    client: AsyncClient,
+    *tasks: dict[str, Any],
+    policy: dict[str, Any] | None = None,
+) -> tuple[UUID, str]:
     version = (await create(client, sample(*tasks)))["id"]
-    response = await submit(client, version)
+    response = await submit(client, version, policy=policy)
     assert response.status_code == 202, response.text
     return UUID(response.json()["id"]), version
 
@@ -191,10 +198,11 @@ async def expire(sql: asyncpg.Connection, run_id: UUID, task_id: str) -> None:
     # Move the persisted deadline across database time in the disposable fixture.
     await sql.execute(
         """
-        UPDATE distributed_tasks SET ready_at = statement_timestamp() - interval '2 seconds',
-            started_at = statement_timestamp() - interval '1 second',
-            claim_deadline = statement_timestamp()
-        WHERE run_id = $1 AND task_id = $2
+        UPDATE distributed_attempts a
+        SET started_at = statement_timestamp() - interval '2 seconds',
+            heartbeat_at = NULL, lease_expires_at = statement_timestamp()
+        FROM distributed_tasks t WHERE a.run_id = $1 AND t.run_id = a.run_id
+            AND t.position = a.position AND t.task_id = $2 AND a.status = 'running'
         """,
         run_id,
         task_id,
@@ -210,7 +218,9 @@ async def test_expired_completion_rejected_before_and_after_reconciliation(
     store: DistributedStore,
     sql: asyncpg.Connection,
 ) -> None:
-    run_id, _ = await enqueue(client, task("root"), task("child", "root"))
+    run_id, _ = await enqueue(
+        client, task("root"), task("child", "root"), policy={"max_attempts": 1}
+    )
     await store.reconcile()
     claim = await claim_task(store, "root")
     await expire(sql, run_id, "root")
@@ -317,6 +327,7 @@ async def test_completion_commit_failure_preserves_ownership(
             and detail["tasks"][0]["output"] is None
         )
         assert detail["tasks"][0]["worker_id"] == str(claim.worker_id)
+        assert detail["tasks"][0]["attempts"][0]["status"] == "running"
     finally:
         await sql.execute(
             "DROP TRIGGER fail_completion ON distributed_tasks; DROP FUNCTION reject_m2_completion()"
@@ -389,6 +400,7 @@ async def test_two_worker_processes_overlap_and_scheduler_restarts(
         task("left", type="add", values=[3]),
         task("right", type="add", values=[7]),
         task("join", "left", "right", type="collect", task_ids=["left", "right"]),
+        policy={"max_attempts": 1},
     )
     env = {**os.environ, "PYTHONPATH": "backend"}
     children: list[asyncio.subprocess.Process] = []

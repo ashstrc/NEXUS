@@ -26,9 +26,13 @@ async def serve(worker: UUID, barrier: Path) -> None:
                 json.dumps({"pid": os.getpid(), "task": claim.task_id})
             )
             event.with_suffix(".tmp").replace(event)
-            async with asyncio.timeout(15):
-                while not (barrier / "release").exists():  # noqa: ASYNC110 - cross-process barrier
-                    await asyncio.sleep(0.02)
+            try:
+                async with asyncio.timeout(25):
+                    while not (barrier / "release").exists():  # noqa: ASYNC110 - cross-process barrier
+                        await asyncio.sleep(0.02)
+            except asyncio.CancelledError:
+                (barrier / f"{worker}.cancelled").touch()
+                raise
         return await execute_claim(claim)
 
     try:

@@ -4,10 +4,12 @@ import argparse
 import asyncio
 import signal
 from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from uuid import UUID, uuid4
 
 from nexus.config import load_settings
 from nexus.distributed_store import Claim, DistributedStore
+from nexus.retry_policy import HEARTBEAT_SECONDS
 from nexus.wakeups import Wakeups, pause
 from nexus.workflow import ContractError, Definition, run_handler
 from nexus.workflow_store import WorkflowStore
@@ -18,6 +20,10 @@ type Executor = Callable[[Claim], Awaitable[Outcome]]
 
 async def execute_claim(claim: Claim) -> Outcome:
     """Evaluate only the pinned M1 handler with completed direct prerequisites."""
+    return await asyncio.to_thread(evaluate, claim)
+
+
+def evaluate(claim: Claim) -> Outcome:
     definition = Definition.model_validate_json(claim.definition)
     task = next(task for task in definition.tasks if task.id == claim.task_id)
     try:
@@ -42,6 +48,46 @@ async def run_scheduler(
         await wakeups.wait(stopping)
 
 
+async def keep_lease(store: DistributedStore, claim: Claim) -> None:
+    while True:
+        await asyncio.sleep(HEARTBEAT_SECONDS)
+        if not await store.heartbeat(claim):
+            return
+
+
+async def shutdown_budget(stopping: asyncio.Event) -> None:
+    await stopping.wait()
+    await asyncio.sleep(3)
+
+
+async def run_attempt(
+    store: DistributedStore, claim: Claim, execute: Executor, stopping: asyncio.Event
+) -> bool:
+    work = asyncio.ensure_future(execute(claim))
+    lease = asyncio.create_task(keep_lease(store, claim))
+    shutdown = asyncio.create_task(shutdown_budget(stopping))
+    try:
+        # The local timer bounds waiting. The database evaluates both cutoffs
+        # again under the run lock before it accepts the result.
+        async with asyncio.timeout(claim.timeout_seconds):
+            done, _ = await asyncio.wait(
+                (work, lease, shutdown), return_when=asyncio.FIRST_COMPLETED
+            )
+            if lease in done:
+                await lease
+                return False
+            if shutdown in done:
+                return False
+            output, error = await work
+        return await store.complete(claim, output=output, error=error)
+    except TimeoutError:
+        return False
+    finally:
+        for job in (work, lease, shutdown):
+            job.cancel()
+        await asyncio.gather(work, lease, shutdown, return_exceptions=True)
+
+
 async def run_worker(
     store: DistributedStore,
     wakeups: Wakeups,
@@ -56,10 +102,7 @@ async def run_worker(
                 await pause(stopping, 0.05)
                 await wakeups.wait(stopping)
                 continue
-            # Claim transaction has committed. Once a claim is acquired, drain the
-            # bounded handler and attempt its fenced write before graceful exit.
-            output, error = await execute(claim)
-            if await store.complete(claim, output=output, error=error):
+            if await run_attempt(store, claim, execute, stopping):
                 await wakeups.publish(claim.run_id)
         except ContractError:
             # Ambiguous or failed DB writes are resolved by durable state and expiry.
@@ -85,6 +128,9 @@ async def serve(role: str) -> None:
             print("NEXUS scheduler started.", flush=True)
             await run_scheduler(store, wakeups, stopping)
         else:
+            asyncio.get_running_loop().set_default_executor(
+                ThreadPoolExecutor(max_workers=1)
+            )
             worker_id = uuid4()
             print(f"NEXUS worker {worker_id} started.", flush=True)
             await run_worker(store, wakeups, stopping, worker_id)

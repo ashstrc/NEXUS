@@ -119,3 +119,8 @@ dd, .timestamp { font-size: .875rem; }
 .record-times div { display: flex; gap: .5rem; flex-wrap: wrap; }
 .task-details { margin-top: .25rem; }
 .task-details pre { white-space: pre-wrap; max-height: 16rem; overflow: auto; }
+
+.retry_wait { color: #ffd58d; }
+.cancelled { color: var(--muted); }
+.worker_lost, .execution_timeout { color: #ffb5a7; }
+.attempt-history { padding-left: 1.35rem; }

@@ -1,11 +1,13 @@
-"""Versioned asynchronous workflow admission and read-only history."""
+"""Versioned asynchronous workflow admission, cancellation and history."""
 
 from fastapi import APIRouter, Request, Response
+from pydantic import ValidationError
 
 from nexus.distributed_store import DistributedStore
+from nexus.retry_policy import DistributedRequest
 from nexus.wakeups import Wakeups
-from nexus.workflow import parse_uuid
-from nexus.workflow_api import Limit, UUIDCursor, run_request
+from nexus.workflow import ContractError, parse_uuid
+from nexus.workflow_api import Limit, UUIDCursor, idempotency_key, request_json
 from nexus.workflow_store import Item
 
 
@@ -14,13 +16,26 @@ def distributed_router(store: DistributedStore, wakeups: Wakeups) -> APIRouter:
 
     @router.post("", status_code=202)
     async def submit(request: Request, response: Response) -> Item:
-        version_id, key = await run_request(request)
-        result, created = await store.submit(version_id, key)
+        value = await request_json(request)
+        key = idempotency_key(request)
+        try:
+            body = DistributedRequest.model_validate(value)
+        except ValidationError:
+            raise ContractError("invalid_run_request") from None
+        result, created = await store.submit(
+            parse_uuid(body.version_id), key, body.policy
+        )
         if created:
             await wakeups.publish(parse_uuid(str(result["id"])))
         response.status_code = 202 if created else 200
         response.headers["Location"] = f"/v1/distributed-runs/{result['id']}"
         return result
+
+    @router.post("/{run_id}/cancel")
+    async def cancel(run_id: str, request: Request) -> Item:
+        if await request_json(request) != {}:
+            raise ContractError("invalid_cancellation_request")
+        return await store.cancel(parse_uuid(run_id))
 
     @router.get("")
     async def list_runs(limit: Limit = 20, cursor: UUIDCursor = None) -> Item:

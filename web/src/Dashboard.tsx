@@ -53,7 +53,7 @@ export function Dashboard({ children }: { children?: ReactNode }) {
     <div className="shell">
       <header className="masthead">
         <span className="wordmark">NEXUS</span>
-        <span className="milestone">M2 · Distributed execution</span>
+        <span className="milestone">M3 · Crash recovery</span>
       </header>
       <main>
         <div className="title">
